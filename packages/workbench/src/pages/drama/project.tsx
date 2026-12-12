@@ -1,3 +1,4 @@
+import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
 import { sha256 } from "@infinite-canvas/shared/utils/sha256";
 import { d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -588,7 +589,8 @@ export default function DramaProjectPage() {
         activeGateRecord.status !== "ESCALATED" &&
         allChecklistDone;
 
-    const handleOpenD3Canvas = useCallback(async () => {
+    const [conflict, setConflict] = useState<{ id: string; source: string } | null>(null);
+    const handleOpenD3Canvas = useCallback(async (replace?: typeof conflict) => {
         if (!project || openingCanvas) return;
         setOpeningCanvas(true);
         setMessage(null);
@@ -669,6 +671,29 @@ export default function DramaProjectPage() {
                 project.d3CanvasId ? item.id === project.d3CanvasId : item.title === canvasTitle,
             );
             if (project.d3CanvasId && !existing) throw new Error("关联画布未加载或已删除，请恢复后重试");
+            const source = await sha256(new TextEncoder().encode(JSON.stringify([
+                d3Track, fullScript, loadedPacks.map(pack => [pack.packName, pack.digest]),
+            ])).buffer);
+            if (existing?.nodes.some(n => n.metadata?.dramaManaged) &&
+                (replace?.id !== existing.id || replace.source !== source)) {
+                const unchanged = existing.nodes.every(n => {
+                    const meta = n.metadata;
+                    if (meta?.dramaRole === "episode-script") {
+                        if (meta.dramaTrack !== d3Track) return false;
+                        if (meta.dramaImportDigest) return meta.dramaImportDigest === source;
+                        const original = episodeScriptMap.get(Number(meta.dramaEpisode));
+                        return !original || original === meta.content;
+                    }
+                    const key = /^drama-d3-prompt-(\d+)$/.exec(n.id);
+                    return !key || meta?.dramaSourceDigest === loadedPacks[Number(key[1]) - 1]?.digest;
+                });
+                if (!unchanged) {
+                    setConflict({ id: existing.id, source });
+                    return;
+                }
+                navigate(`/canvas/${existing.id}`);
+                return;
+            }
             const existingById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
 
             // Column X coordinates: Col 1 Assets -> Col 2 Episode Scripts -> Col 3 Storyboard Prompts -> Col 4 Videos
@@ -740,7 +765,7 @@ export default function DramaProjectPage() {
                 const prevScript = existingById.get(scriptNodeId);
                 const prevVideo = existingById.get(videoNodeId);
                 const previous = existingById.get(promptNodeId)?.metadata;
-                const keepPrompt = previous?.dramaTrack === d3Track && previous.dramaSourceDigest === pack.digest;
+                const keepPrompt = !replace && previous?.dramaTrack === d3Track && previous.dramaSourceDigest === pack.digest;
 
                 // Column 2: Episode Script Source Node (one per episode, linked only to its storyboard prompts)
                 if (!createdScriptEpisodes.has(epNum)) {
@@ -761,6 +786,7 @@ export default function DramaProjectPage() {
                             content: epScriptContent,
                             dramaRole: "episode-script",
                             dramaShotDuration: duration,
+                            dramaImportDigest: source,
                             dramaEpisode: epNum,
                             dramaTrack: d3Track,
                         },
@@ -893,6 +919,17 @@ export default function DramaProjectPage() {
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+            <CanvasDialog title="请确认分镜导入方式" open={!!conflict} onClose={() => setConflict(null)}>
+                <p className="text-sm">关联画布中有本地分镜改动，无法确认原始轨道和源文件与当前一致。重新导入会重建画布，覆盖分镜内容、顺序、锁定状态和历史版本。</p>
+                <div className="mt-4 flex justify-end gap-3 text-sm">
+                    <button onClick={() => setConflict(null)}>取消</button>
+                    <button onClick={() => conflict && navigate(`/canvas/${conflict.id}`)}>打开原画布</button>
+                    <button className="text-destructive" onClick={() => {
+                        setConflict(null);
+                        void handleOpenD3Canvas(conflict);
+                    }}>覆盖并导入轨道 {d3Track}</button>
+                </div>
+            </CanvasDialog>
             {/* 顶部项目头与门禁进度条 */}
             <div className="flex flex-col gap-3 border-b border-border bg-card/60 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
