@@ -256,11 +256,9 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             openConfigDialog(true, "builtin:channels", model);
             return;
         }
-        if (generating.current) return;
         const requestConfig = buildVideoConfig({ ...activeConfig, size: activeConfig.videoSize }, model);
         const log = buildVideoLog(options.prompt, model, requestConfig, options.references, options.sessionId);
         options.onLog?.(log);
-        generating.current = true;
         startSession(log.sessionId || "");
         const signal = models.tasks ? pageSignal.current.signal : undefined;
         const taskId = models.tasks ? log.id : undefined;
@@ -299,7 +297,6 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 toast.error("视频生成记录未能保存，请重新打开页面查看。", workbenchMessageOptions.error);
             }
         } finally {
-            generating.current = false;
             submittingRecords.delete(log.id);
             finishSession(log.sessionId || "");
         }
@@ -312,10 +309,8 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             openConfigDialog(true, "builtin:channels", model);
             return;
         }
-        if (generating.current) return;
         const log = buildAudioLog(options.prompt, model, activeConfig, options.sessionId);
         options.onLog?.(log);
-        generating.current = true;
         startSession(log.sessionId || "");
         records.upsert(log);
         submittingRecords.add(log.id);
@@ -345,7 +340,6 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             }
             toast.error(detail, workbenchMessageOptions.error);
         } finally {
-            generating.current = false;
             submittingRecords.delete(log.id);
             finishSession(log.sessionId || "");
         }

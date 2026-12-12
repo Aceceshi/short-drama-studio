@@ -114,14 +114,15 @@ export class ModelTasks {
                     }
                 }
                 const remote = record.remote!;
-                for (let attempt = 0; attempt < 120; attempt++) {
+                const maxPollAttempts = 360;
+                for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
                     signal.throwIfAborted();
                     const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
                     if (typeof result === "object" && "collection" in result) {
                         await save({ status: "completed", result });
                         return;
                     }
-                    if (attempt < 119) await delay(2500, undefined, { signal });
+                    if (attempt < maxPollAttempts - 1) await delay(5000, undefined, { signal });
                 }
                 await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
             } catch (error) {
