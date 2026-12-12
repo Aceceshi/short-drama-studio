@@ -1,4 +1,6 @@
-import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rmdir, writeFile } from "node:fs/promises";
+import { requireD3Spend } from "./spend.js";
+import { PLACEHOLDER_PNG } from "./placeholder.js";
 import path from "node:path";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
@@ -28,12 +30,6 @@ export interface GateRunResult {
     validation?: ValidationRunSummary;
 }
 
-// 1x1 neutral PNG placeholder so Track J @asset.png references pass whitelist check before canvas image generation
-const PLACEHOLDER_PNG = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
-    "base64",
-);
-
 async function callHostTextModel(storage: FsStorage, sel: ModelSelection | undefined, prompt: string): Promise<string> {
     if (!sel?.groupId || !sel.model || !sel.scriptId) {
         throw new DramaGateError("MODEL_REQUIRED", "请先在右侧选择一个可用的文本模型（需先在右上角「设置 → 渠道」配置）", 400);
@@ -60,7 +56,7 @@ async function callHostTextModel(storage: FsStorage, sel: ModelSelection | undef
         storage,
         {
             action: "text",
-            call: { groupId: sel.groupId, model: sel.model, scriptId: sel.scriptId, script: resolvedScript.source },
+            call: { groupId: sel.groupId, model: sel.model, scriptId: sel.scriptId, script: resolvedScript.source, systemPrompt: "", reasoningEffort: "auto" },
             prompt,
             messages: [{ role: "user", content: prompt }],
         },
@@ -125,14 +121,6 @@ async function markGateExecution(
     return project;
 }
 
-async function requireD3Spend(store: DramaWorkspaceStore, id: string) {
-    const state = await store.getProject(id);
-    if (state.gates.G7.status !== "GO" || !state.d3Enabled || state.d3SpendAuthorized !== true ||
-        ["LOCKED", "ESCALATED"].includes(state.gates.G8.status)) {
-        throw new DramaGateError("D3_SPEND_LOCKED", "请先启动 D3 并开启消费授权", 409);
-    }
-}
-
 export async function autofixGateValidation(
     store: DramaWorkspaceStore,
     storage: FsStorage | undefined,
@@ -186,8 +174,10 @@ export async function autofixGateValidation(
         const currentText = await readIfExists(store, projectId, promptRelPath);
         const currentVal = await runDramaValidation(projectDir, { kind: "d3", targetPath: packRelDir, track });
         if (currentVal.passed) {
-            const updated = await markGateExecution(store, projectId, gate, currentVal);
-            return { gate, outputFile: promptRelPath, summary: "当前 D3 提示词包已通过 G8 校验", project: updated, validation: currentVal };
+            const validation = await runDramaValidation(projectDir, { kind: "d3", track });
+            const updated = await markGateExecution(store, projectId, gate, validation);
+            const summary = validation.passed ? "全部提示词包已通过 G8 校验" : "首包已通过，请检查其余镜头包";
+            return { gate, outputFile: promptRelPath, summary, project: updated, validation };
         }
         const prompt = [
             "请根据以下 D3 校验器的拦截报告修复提示词 Markdown，使其完全通过 check_d3_package.py 校验。",
@@ -199,7 +189,7 @@ export async function autofixGateValidation(
         await requireD3Spend(store, projectId);
         const fixed = stripMarkdownFence(await callHostTextModel(storage, options.model, prompt));
         await store.writeProjectFile(projectId, promptRelPath, `${fixed}\n`);
-        const nextVal = await runDramaValidation(projectDir, { kind: "d3", targetPath: packRelDir, track });
+        const nextVal = await runDramaValidation(projectDir, { kind: "d3", track });
         const updated = await markGateExecution(store, projectId, gate, nextVal);
         return {
             gate,
@@ -554,10 +544,8 @@ export async function runGateStep(
         const d3RootAbs = path.join(projectDir, "08-AI制作衔接");
         await mkdir(d3RootAbs, { recursive: true });
 
-        const hasPacks = (await readdir(d3RootAbs)).some((name) => /^镜头\d+-/.test(name));
-        const outputDir = hasPacks
-            ? path.basename(await mkdtemp(path.join(projectDir, "D3-草稿-")))
-            : "08-AI制作衔接";
+        const draft = await mkdtemp(path.join(projectDir, "D3-草稿-"));
+        const outputDir = path.basename(draft);
 
         let packCounter = 0;
         let firstPromptRelPath = "";
@@ -614,16 +602,20 @@ export async function runGateStep(
             targetPath: outputDir,
             track,
         });
-        if (hasPacks) {
+        if (!validation.passed || (await readdir(d3RootAbs)).length > 0) {
             return {
                 gate, outputFile: firstPromptRelPath, validation, project: await store.getProject(projectId),
                 summary: `已保存到 ${outputDir}（校验 exit=${validation.exitCode}），当前镜头包和门禁状态保持不变`,
             };
         }
+        // Windows requires an absent destination. rmdir refuses non-empty directories.
+        await rmdir(d3RootAbs);
+        await rename(draft, d3RootAbs);
+        validation.targetPath = "08-AI制作衔接";
         const updated = await markGateExecution(store, projectId, gate, validation);
         return {
             gate,
-            outputFile: firstPromptRelPath || "08-AI制作衔接/镜头1-15秒/视频生成提示词.md",
+            outputFile: firstPromptRelPath.replace(outputDir, validation.targetPath),
             summary: `已按 ${episodes.length} 集剧本拆出 ${packCounter} 个 15 秒镜头包（共 ${packCounter * 15} 秒）并完成 G8 全量校验（exit=${validation.exitCode}）`,
             project: updated,
             validation,
