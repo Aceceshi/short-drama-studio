@@ -27,7 +27,9 @@ export interface DramaMediaAsset {
     updatedAt: string;
 }
 
-export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G8";
+export type DramaShotDuration = 15 | 30;
+
+export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G7B" | "G8";
 
 export type GateStatus = "LOCKED" | "IN_PROGRESS" | "GO" | "RECYCLE" | "ESCALATED" | "SKIPPED";
 
@@ -83,6 +85,7 @@ export interface DramaProjectState {
     d3Enabled: boolean;
     d3SpendAuthorized: boolean;
     d3Track?: DramaTrack;
+    d3ShotDuration?: DramaShotDuration;
     d3CanvasId?: string;
     mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;

@@ -15,6 +15,7 @@ export const GATE_ORDER: readonly GateId[] = [
     "G5",
     "G6",
     "G7",
+    "G7B",
     "G8",
 ] as const;
 
@@ -27,6 +28,7 @@ export const GATE_META: Record<GateId, { label: string; phase: string }> = {
     G5: { label: "多视角会诊与问题单", phase: "L3·B2" },
     G6: { label: "D1台词精修与盲读", phase: "L4·D1" },
     G7: { label: "D2合规终审与五件套", phase: "L4·D2" },
+    G7B: { label: "剧本文字分镜", phase: "L4·D3-2" },
     G8: { label: "D3双轨AI制作验收", phase: "L4·D3" },
 };
 

@@ -1,10 +1,10 @@
 export type DramaSourceMode = "original" | "novel" | "script" | "video";
 export type DramaTier = "1min" | "2min";
-export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G8";
+export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G7B" | "G8";
 export type GateStatus = "LOCKED" | "IN_PROGRESS" | "GO" | "RECYCLE" | "ESCALATED" | "SKIPPED";
 export type ValidationKind = "g4" | "delivery" | "d3";
 
-export const GATE_ORDER: readonly GateId[] = ["G1", "G1A", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] as const;
+export const GATE_ORDER: readonly GateId[] = ["G1", "G1A", "G2", "G3", "G4", "G5", "G6", "G7", "G7B", "G8"] as const;
 export const GATES_REQUIRING_VALIDATION: ReadonlySet<GateId> = new Set(["G4", "G6", "G7", "G8"]);
 
 export function isGateCompleted(rec: GateRecord): boolean {
@@ -95,6 +95,7 @@ export interface DramaProjectState {
     d3Enabled: boolean;
     d3SpendAuthorized: boolean;
     d3Track?: DramaTrack;
+    d3ShotDuration?: 15 | 30;
     d3CanvasId?: string;
     mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;
@@ -194,6 +195,7 @@ export function runDramaGateStep(
         episodeCount?: number;
         model?: { groupId: string; model: string; scriptId: string };
         track?: "J" | "S";
+        shotDuration?: 15 | 30;
     },
 ) {
     return requestJson<{
@@ -216,6 +218,7 @@ export function autofixDramaGate(
     payload: {
         model?: { groupId: string; model: string; scriptId: string };
         track?: "J" | "S";
+        shotDuration?: 15 | 30;
     },
 ) {
     return requestJson<{

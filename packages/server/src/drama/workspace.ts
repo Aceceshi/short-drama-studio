@@ -108,6 +108,18 @@ export class DramaWorkspaceStore {
         }
         const raw = await readFile(statePath, "utf8");
         const project = JSON.parse(raw) as DramaProjectState;
+        if (!project.gates.G7B) {
+            const g8 = project.gates.G8;
+            project.gates.G7B = {
+                id: "G7B",
+                label: "剧本文字分镜",
+                phase: "L4·D3-2",
+                status: g8 && g8.status !== "LOCKED" ? "GO" : project.gates.G7?.status === "GO" ? "IN_PROGRESS" : "LOCKED",
+                recycleCount: 0,
+                executed: Boolean(g8 && g8.status !== "LOCKED"),
+                updatedAt: project.updatedAt,
+            };
+        }
         const canonFile = path.join(this.getProjectDir(projectId), CANON_FILE);
         if (await exists(canonFile)) {
             project.canonVersion = canonVersion(await readFile(canonFile, "utf8")) ?? project.canonVersion;

@@ -114,10 +114,16 @@ const GATE_STEP_CONFIG: Record<
         validationLabel: "重新运行 G7 五件套净化校验",
         primaryFiles: ["07-交付包/01-故事梗概与亮点.md", "07-交付自检清单.md"],
     },
+    G7B: {
+        button: "AI 拆解剧本文字分镜",
+        desc: "按选定的单个分镜时长（15秒/30秒）将定稿剧本拆为文字分镜表，审核放行后进入 G8 一一生成视频提示词",
+        needsModel: true,
+        primaryFiles: ["08-AI制作衔接/文字分镜表.md"],
+    },
     G8: {
         button: "AI 生成 D3 提示词包并校验",
-        desc: "锁定上游 01-07 为只读，生成 08-AI制作衔接 提示词包并运行 check_d3_package.py",
-        needsModel: false,
+        desc: "锁定上游 01-07 为只读，按 G7B 文字分镜一一对应生成 08-AI制作衔接 视频提示词包并运行 check_d3_package.py",
+        needsModel: true,
         validationKind: "d3",
         validationLabel: "重新运行 G8 D3 双轨校验",
         supportsAutofix: true,
@@ -253,6 +259,7 @@ export default function DramaProjectPage() {
     const [recycleTarget, setRecycleTarget] = useState<GateId>("G1");
     const [unfreezeApprover, setUnfreezeApprover] = useState("总制片");
     const [d3Track, setD3Track] = useState<"J" | "S">("J");
+    const [d3ShotDuration, setD3ShotDuration] = useState<15 | 30>(15);
 
     const [textModels, setTextModels] = useState<AvailableTextModel[]>([]);
     const [selectedModelKey, setSelectedModelKey] = useState("");
@@ -301,6 +308,7 @@ export default function DramaProjectPage() {
             setSelectedGate(res.project.activeGate);
             setRecycleTarget(res.project.activeGate);
             if (res.project.d3Track) setD3Track(res.project.d3Track);
+            if (res.project.d3ShotDuration === 15 || res.project.d3ShotDuration === 30) setD3ShotDuration(res.project.d3ShotDuration);
             focusGateFile(res.project.activeGate, res.files);
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "加载项目失败" });
@@ -419,6 +427,7 @@ export default function DramaProjectPage() {
                     ? { groupId: selectedModel.groupId, model: selectedModel.model, scriptId: selectedModel.scriptId }
                     : undefined,
                 track: selectedGate === "G8" ? d3Track : undefined,
+                shotDuration: selectedGate === "G7B" || selectedGate === "G8" ? d3ShotDuration : undefined,
             });
             setProject(res.project);
             setFiles(res.files);
@@ -446,6 +455,7 @@ export default function DramaProjectPage() {
             const res = await autofixDramaGate(project.id, selectedGate, {
                 model: { groupId: selectedModel.groupId, model: selectedModel.model, scriptId: selectedModel.scriptId },
                 track: selectedGate === "G8" ? d3Track : undefined,
+                shotDuration: selectedGate === "G7B" || selectedGate === "G8" ? d3ShotDuration : undefined,
             });
             setProject(res.project);
             setFiles(res.files);
@@ -614,6 +624,28 @@ export default function DramaProjectPage() {
             const firstStyleMatch = loadedPacks[0].content.match(/#\s*02｜视觉风格\s*\n([\s\S]*?)(?=\n#\s*03|$)/);
             const visualStyle = firstStyleMatch?.[1]?.trim() || "9:16 竖屏电影质感，写实影视布光，浅景深";
 
+            let fullScript = "";
+            try {
+                const scriptRes = await readDramaFile(project.id, "04-剧本正文/剧本正文.md");
+                fullScript = scriptRes.file.content.trim();
+            } catch {
+                fullScript = "";
+            }
+            const episodeScriptMap = new Map<number, string>();
+            if (fullScript) {
+                const epMatches = [...fullScript.matchAll(/(?:^|\n)(?:#+\s*)?第\s*(\d+)\s*集[^\n]*/g)];
+                if (epMatches.length > 0) {
+                    for (let i = 0; i < epMatches.length; i += 1) {
+                        const start = epMatches[i].index ?? 0;
+                        const end = i + 1 < epMatches.length ? (epMatches[i + 1].index ?? fullScript.length) : fullScript.length;
+                        const epNum = Number(epMatches[i][1]) || i + 1;
+                        episodeScriptMap.set(epNum, fullScript.slice(start, end).trim());
+                    }
+                } else {
+                    episodeScriptMap.set(1, fullScript);
+                }
+            }
+
             // Extract unique @asset.png references across all lens packs for Column 1
             const assetMap = new Map<string, string>();
             for (const pack of loadedPacks) {
@@ -637,14 +669,16 @@ export default function DramaProjectPage() {
             if (project.d3CanvasId && !existing) throw new Error("关联画布未加载或已删除，请恢复后重试");
             const existingById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
 
-            // Column X coordinates: Col 1 Assets -> Col 2 Storyboard Prompts -> Col 3 Videos
+            // Column X coordinates: Col 1 Assets -> Col 2 Episode Scripts -> Col 3 Storyboard Prompts -> Col 4 Videos
             const COL_ASSET_X = 60;
-            const COL_PROMPT_X = 420;
-            const COL_VIDEO_X = 880;
+            const COL_SCRIPT_X = 420;
+            const COL_PROMPT_X = 880;
+            const COL_VIDEO_X = 1340;
             const TOP_Y = 60;
             const ASSET_W = 280;
             const ASSET_H = 240;
             const ASSET_GAP = 50;
+            const SCRIPT_W = 380;
             const PROMPT_W = 380;
             const VIDEO_W = 320;
             const ROW_H = 360;
@@ -689,17 +723,45 @@ export default function DramaProjectPage() {
             }
 
             const connections: Array<{ id: string; fromNodeId: string; toNodeId: string }> = [];
+            const createdScriptEpisodes = new Set<number>();
 
+            const packsPerEp = d3ShotDuration === 30 ? 2 : 4;
             loadedPacks.forEach((pack, index) => {
-                const epNum = Math.floor(index / 4) + 1;
-                const shotInEp = (index % 4) + 1;
+                const epNum = Math.floor(index / packsPerEp) + 1;
+                const shotInEp = (index % packsPerEp) + 1;
                 const shotLabel = `镜头${epNum}-${shotInEp}`;
                 const y = TOP_Y + index * (ROW_H + ROW_GAP);
+                const scriptNodeId = `drama-d3-script-${epNum}`;
                 const promptNodeId = `drama-d3-prompt-${index + 1}`;
                 const videoNodeId = `drama-d3-video-${index + 1}`;
+                const prevScript = existingById.get(scriptNodeId);
                 const prevVideo = existingById.get(videoNodeId);
 
-                // Column 2: Storyboard Prompt Card
+                // Column 2: Episode Script Source Node (one per episode, linked only to its storyboard prompts)
+                if (!createdScriptEpisodes.has(epNum)) {
+                    createdScriptEpisodes.add(epNum);
+                    const epScriptContent =
+                        episodeScriptMap.get(epNum) ||
+                        (typeof prevScript?.metadata?.content === "string" ? prevScript.metadata.content : "") ||
+                        `# 第 ${epNum} 集剧本原文\n\n（未找到第 ${epNum} 集正文，可双击补充或修改后点击下方「重推分镜」）`;
+                    nodes.push({
+                        id: scriptNodeId,
+                        type: CanvasNodeType.Text,
+                        title: `第${epNum}集 · 剧本原文`,
+                        position: { x: COL_SCRIPT_X, y },
+                        width: prevScript?.width ?? SCRIPT_W,
+                        height: prevScript?.height ?? ROW_H,
+                        metadata: {
+                            status: "success",
+                            content: epScriptContent,
+                            dramaRole: "episode-script",
+                            dramaEpisode: epNum,
+                            dramaTrack: d3Track,
+                        },
+                    });
+                }
+
+                // Column 3: Storyboard Prompt Card
                 nodes.push({
                     id: promptNodeId,
                     type: CanvasNodeType.Text,
@@ -710,10 +772,13 @@ export default function DramaProjectPage() {
                     metadata: {
                         status: "success",
                         content: pack.content,
+                        dramaRole: "storyboard-prompt",
+                        dramaEpisode: epNum,
+                        dramaTrack: d3Track,
                     },
                 });
 
-                // Column 3: Video Generation Node (aligned on the same row as its prompt)
+                // Column 4: Video Generation Node (aligned on the same row as its prompt)
                 nodes.push({
                     id: videoNodeId,
                     type: CanvasNodeType.Video,
@@ -724,8 +789,15 @@ export default function DramaProjectPage() {
                     metadata: (prevVideo?.metadata as Record<string, unknown>) ?? {
                         status: "idle",
                         prompt: `严格按连线的 D3 分镜提示词与角色、场景参考图生成 ${shotLabel}（${pack.packName}）的连贯视频。`,
-                        seconds: "15",
+                        seconds: String(d3ShotDuration),
                     },
+                });
+
+                // Script connects ONLY to storyboard prompt nodes
+                connections.push({
+                    id: `conn-script-${epNum}-prompt-${index + 1}`,
+                    fromNodeId: scriptNodeId,
+                    toNodeId: promptNodeId,
                 });
 
                 for (let aIdx = 0; aIdx < assetNodeIds.length; aIdx += 1) {
@@ -1081,6 +1153,21 @@ export default function DramaProjectPage() {
                                         <Sparkles className="h-3.5 w-3.5" />
                                         <span>{extracting ? "AI 提炼中..." : "AI 提炼题材与梗概"}</span>
                                     </button>
+                                </div>
+                            )}
+
+                            {/* G7B / G8 单个分镜时长选择 */}
+                            {(selectedGate === "G7B" || selectedGate === "G8") && activeGateRecord.status !== "LOCKED" && (
+                                <div className="mt-3 flex items-center gap-2 text-xs">
+                                    <span className="text-muted-foreground">单分镜时长</span>
+                                    <select
+                                        value={d3ShotDuration}
+                                        onChange={(e) => setD3ShotDuration(Number(e.target.value) === 30 ? 30 : 15)}
+                                        className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
+                                    >
+                                        <option value={15}>15 秒 / 分镜（每集 4 个分镜）</option>
+                                        <option value={30}>30 秒 / 分镜（每集 2 个分镜）</option>
+                                    </select>
                                 </div>
                             )}
 

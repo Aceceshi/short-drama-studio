@@ -22,6 +22,7 @@ export interface GateRunOptions {
     episodeCount?: number;
     model?: ModelSelection;
     track?: "J" | "S";
+    shotDuration?: 15 | 30;
 }
 
 export interface GateRunResult {
@@ -243,13 +244,49 @@ function d3TrackSubDir(track: "S" | "J"): string {
     return track === "S" ? "08-AI制作衔接/轨道S-Seedance" : "08-AI制作衔接/轨道J-长包";
 }
 
+function extractShotText(item: unknown): string {
+    if (typeof item === "string") return item.trim();
+    if (item && typeof item === "object") {
+        const record = item as Record<string, unknown>;
+        for (const key of ["prompt", "description", "content", "text", "shot"]) {
+            if (typeof record[key] === "string" && record[key].trim()) {
+                return record[key].trim();
+            }
+        }
+    }
+    return "";
+}
+
+function buildTimeSlots(duration: 15 | 30): string[] {
+    return duration === 30
+        ? ["0.0–6.0秒", "6.0–12.0秒", "12.0–18.0秒", "18.0–24.0秒", "24.0–30.0秒"]
+        : ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+}
+
+function parseStoryboardSections(content: string): Array<{ index: number; epNum: number; duration: 15 | 30; body: string }> {
+    const matches = [...content.matchAll(/(?:^|\n)##\s*分镜\s*(\d+)[（(]第\s*(\d+)\s*集\s*[·・]\s*(15|30)\s*秒[）)][^\n]*/g)];
+    if (matches.length === 0) return [];
+    return matches.map((m, i) => {
+        const start = (m.index ?? 0) + m[0].length;
+        const end = i + 1 < matches.length ? (matches[i + 1].index ?? content.length) : content.length;
+        return {
+            index: Number(m[1]) || i + 1,
+            epNum: Number(m[2]) || 1,
+            duration: Number(m[3]) === 30 ? 30 : 15,
+            body: content.slice(start, end).trim(),
+        };
+    });
+}
+
 function buildTrackSMarkdown(params: {
     epNum: number;
     packIndex: number;
+    duration?: 15 | 30;
     visualStyle: string;
     shots: string[];
 }): string {
-    const timeSlots = ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+    const duration = params.duration === 30 ? 30 : 15;
+    const timeSlots = buildTimeSlots(duration);
     const cleanStyle = params.visualStyle
         .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "")
         .trim() || "9:16 竖屏电影写实，Seedance 2.0 导演轨运镜，冷暖主辅光层次清晰。";
@@ -263,7 +300,7 @@ function buildTrackSMarkdown(params: {
         "## 画面基调与运镜",
         cleanStyle,
         "",
-        "## 连续镜头指令（15秒）",
+        `## 连续镜头指令（${duration}秒）`,
         "",
     ];
     for (let i = 0; i < timeSlots.length; i += 1) {
@@ -272,7 +309,11 @@ function buildTrackSMarkdown(params: {
             .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "")
             .trim();
         if (!shot) {
-            shot = `第${params.epNum}集导演轨镜头${params.packIndex}第${i + 1}段，@角色_主角.png 在 @场景_主场景.png 中完成情绪递进与缓推运镜。`;
+            throw new DramaGateError(
+                "INVALID_STORYBOARD",
+                `第 ${params.epNum} 集镜头 ${params.packIndex} 第 ${i + 1} 镜为空，请重新运行 G8 生成分镜`,
+                422,
+            );
         }
         if (!shot.includes("@角色_主角.png")) shot = `@角色_主角.png ${shot}`;
         if (!shot.includes("@场景_主场景.png")) shot = `${shot} 场景参考 @场景_主场景.png。`;
@@ -297,10 +338,12 @@ function buildTrackSBgmCueSheet(projectName: string, packCount: number): string 
 function buildTrackJMarkdown(params: {
     epNum: number;
     packIndex: number;
+    duration?: 15 | 30;
     visualStyle: string;
     shots: string[];
 }): string {
-    const timeSlots = ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+    const duration = params.duration === 30 ? 30 : 15;
+    const timeSlots = buildTimeSlots(duration);
     const cleanStyle = params.visualStyle
         .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "")
         .trim() || "9:16 竖屏影视写实风格，冷暖对比布光，浅景深电影质感。";
@@ -317,7 +360,7 @@ function buildTrackJMarkdown(params: {
         "禁止出现文字水印、画面畸变、多手指与光影闪烁。",
         "",
         "# 04｜分镜",
-        "视频时长：15秒",
+        `视频时长：${duration}秒`,
         "",
     ];
 
@@ -327,7 +370,11 @@ function buildTrackJMarkdown(params: {
             .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "")
             .trim();
         if (!shot) {
-            shot = `第${params.epNum}集镜头${params.packIndex}第${i + 1}镜，@角色_主角.png 在 @场景_主场景.png 中推进核心动作，影视级光影构图。`;
+            throw new DramaGateError(
+                "INVALID_STORYBOARD",
+                `第 ${params.epNum} 集镜头 ${params.packIndex} 第 ${i + 1} 镜为空，请重新运行 G8 生成分镜`,
+                422,
+            );
         }
         if (!shot.includes("@角色_主角.png") && !shot.includes("@场景_主场景.png")) {
             shot = `@场景_主场景.png 中，@角色_主角.png ${shot}`;
@@ -623,12 +670,73 @@ export async function runGateStep(
         };
     }
 
-    if (gate === "G8") {
-        const track = options.track === "S" ? "S" : "J";
+    if (gate === "G7B") {
+        const shotDuration: 15 | 30 = options.shotDuration === 30 ? 30 : (project.d3ShotDuration === 30 ? 30 : 15);
+        const packsPerEp = shotDuration === 30 ? 2 : 4;
         const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
         const episodes = splitScriptIntoEpisodes(script);
-        const useModel = storage && options.model?.groupId && options.model.model && options.model.scriptId;
-        if (useModel) await requireD3Spend(store, projectId);
+        const sections: string[] = [
+            `# ${project.name} 文字分镜表`,
+            "",
+            `- 单个分镜时长：${shotDuration}秒`,
+            `- 每集分镜数：${packsPerEp} 个（一个分镜对应下游一个视频提示词）`,
+            "",
+        ];
+        let globalIndex = 0;
+        for (const ep of episodes) {
+            const prompt = [
+                `你是短剧分镜导演。请将《第 ${ep.epNum} 集》剧本拆分为 ${packsPerEp} 个连续的 ${shotDuration} 秒文字分镜（完整覆盖本集开篇钩子、冲突推进到结尾卡点）。`,
+                "每个分镜必须严格以如下二级标题开头，且编号从 1 开始递增：",
+                `## 分镜 1（第${ep.epNum}集 · ${shotDuration}秒）`,
+                "每个分镜正文包含：视觉风格、出场资产（如 @角色_主角.png、@场景_主场景.png）、景别与运镜、画面动作流程、台词与音效。",
+                `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 4000)}`,
+            ].join("\n");
+            const raw = await callHostTextModel(requireStorage(), options.model, prompt);
+            const epMatches = [...raw.matchAll(/(?:^|\n)##\s*分镜\s*\d+[^\n]*/g)];
+            if (epMatches.length > 0) {
+                for (let i = 0; i < epMatches.length; i += 1) {
+                    globalIndex += 1;
+                    const start = (epMatches[i].index ?? 0) + epMatches[i][0].length;
+                    const end = i + 1 < epMatches.length ? (epMatches[i + 1].index ?? raw.length) : raw.length;
+                    const body = raw.slice(start, end).trim();
+                    sections.push(`## 分镜 ${globalIndex}（第${ep.epNum}集 · ${shotDuration}秒）`);
+                    sections.push("");
+                    sections.push(body);
+                    sections.push("");
+                }
+            } else {
+                globalIndex += 1;
+                sections.push(`## 分镜 ${globalIndex}（第${ep.epNum}集 · ${shotDuration}秒）`);
+                sections.push("");
+                sections.push(raw.trim());
+                sections.push("");
+            }
+        }
+        await store.writeProjectFile(projectId, "08-AI制作衔接/文字分镜表.md", `${sections.join("\n").trim()}\n`);
+        const saved = await store.getProject(projectId);
+        saved.d3ShotDuration = shotDuration;
+        await store.saveProject(saved);
+        const updated = await markGateExecution(store, projectId, gate);
+        return {
+            gate,
+            outputFile: "08-AI制作衔接/文字分镜表.md",
+            summary: `已按单个分镜 ${shotDuration} 秒拆出 ${globalIndex} 个文字分镜（请审核放行后进入 G8 生成视频提示词）`,
+            project: updated,
+        };
+    }
+
+    if (gate === "G8") {
+        const track = options.track === "S" ? "S" : "J";
+        const shotDuration: 15 | 30 = options.shotDuration === 30 ? 30 : (project.d3ShotDuration === 30 ? 30 : 15);
+        const storyboardMd = await readIfExists(store, projectId, "08-AI制作衔接/文字分镜表.md");
+        const storyboardSections = parseStoryboardSections(storyboardMd);
+        const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
+        const episodes = splitScriptIntoEpisodes(script);
+        const useModel = Boolean(storage && options.model?.groupId && options.model.model && options.model.scriptId);
+        if (!useModel) {
+            throw new DramaGateError("MODEL_REQUIRED", "运行 G8 生成分镜提示词前，请先选择文本模型", 400);
+        }
+        await requireD3Spend(store, projectId);
         const d3TrackRel = d3TrackSubDir(track);
         const d3RootAbs = path.join(projectDir, d3TrackRel);
         await mkdir(d3RootAbs, { recursive: true });
@@ -639,57 +747,109 @@ export async function runGateStep(
         let packCounter = 0;
         let firstPromptRelPath = "";
 
-        for (const ep of episodes) {
-            let epPacks: Array<{ visualStyle?: string; shots?: string[] }> = [];
-            if (storage && useModel) {
+        if (storyboardSections.length > 0) {
+            for (const section of storyboardSections) {
+                const dur = section.duration;
+                const segSec = dur === 30 ? 6 : 3;
                 const aiPrompt = [
-                    `你是 AI 影视分镜导演。请将以下《第 ${ep.epNum} 集》完整剧本拆分为 4 个连续的 15 秒视频生成包（共 60 秒，完整覆盖本集开篇钩子、冲突推进到结尾卡点，不要遗漏剧情）。`,
-                    "每个 15 秒包拆分为 5 个 3 秒镜头（shots 数组长度必须为 5）。",
-                    "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
-                    '[',
-                    '  { "visualStyle": "本段 9:16 竖屏电影视觉风格与布光描述", "shots": ["0-3秒画面描述，包含 @角色_主角.png 和 @场景_主场景.png", "3-6秒...", "6-9秒...", "9-12秒...", "12-15秒..."] }',
-                    ']',
-                    "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
-                    `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 3500)}`,
+                    `你是 AI 视频提示词导演。请严格根据以下【单个文字分镜】，将其转化为 1 个 ${dur} 秒视频生成提示词包（拆为 5 段，每段 ${segSec} 秒）。`,
+                    "请只输出合法 JSON 对象（不要输出解释文字），结构如下：",
+                    `{ "visualStyle": "本段 9:16 竖屏电影视觉风格与布光描述", "shots": ["第1段画面描述，包含 @角色_主角.png 和 @场景_主场景.png", "第2段...", "第3段...", "第4段...", "第5段..."] }`,
+                    "要求：每段描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
+                    `\n【分镜 ${section.index}（第 ${section.epNum} 集 · ${dur} 秒）】：\n${section.body.slice(0, 3500)}`,
                 ].join("\n");
                 await requireD3Spend(store, projectId);
-                const raw = await callHostTextModel(storage, options.model, aiPrompt);
+                const raw = await callHostTextModel(storage!, options.model, aiPrompt);
                 const parsed = parseJsonFromAi(raw);
-                if (!Array.isArray(parsed)) {
-                    throw new DramaGateError("INVALID_STORYBOARD", "分镜模型未返回镜头数组", 422);
+                const packObj = (Array.isArray(parsed) ? parsed[0] : parsed) as { visualStyle?: unknown; shots?: unknown[] } | null;
+                const shots = Array.isArray(packObj?.shots) ? packObj.shots.map(extractShotText).filter(Boolean) : [];
+                if (shots.length < 5) {
+                    throw new DramaGateError("INVALID_STORYBOARD", `分镜 ${section.index} 仅返回 ${shots.length} 条有效分镜段（需 5 条），请重试`, 422);
                 }
-                epPacks = parsed;
-            }
 
-            // Ensure 4 packs per episode (60s total)
-            const targetPackCount = Math.max(epPacks.length, 4);
-            for (let p = 0; p < Math.min(targetPackCount, 4); p += 1) {
                 packCounter += 1;
-                const packName = `镜头${packCounter}-15秒`;
+                const packName = `镜头${packCounter}-${dur}秒`;
                 const packRelDir = `${outputDir}/${packName}`;
                 const packAbsDir = path.join(projectDir, packRelDir);
                 await mkdir(packAbsDir);
                 await writeFile(path.join(packAbsDir, "角色_主角.png"), PLACEHOLDER_PNG);
                 await writeFile(path.join(packAbsDir, "场景_主场景.png"), PLACEHOLDER_PNG);
 
-                const packData = epPacks[p] ?? {};
                 const md = track === "S"
                     ? buildTrackSMarkdown({
-                        epNum: ep.epNum,
+                        epNum: section.epNum,
                         packIndex: packCounter,
-                        visualStyle: String(packData.visualStyle ?? ""),
-                        shots: Array.isArray(packData.shots) ? packData.shots.map(String) : [],
+                        duration: dur,
+                        visualStyle: String(packObj?.visualStyle ?? ""),
+                        shots,
                     })
                     : buildTrackJMarkdown({
-                        epNum: ep.epNum,
+                        epNum: section.epNum,
                         packIndex: packCounter,
-                        visualStyle: String(packData.visualStyle ?? ""),
-                        shots: Array.isArray(packData.shots) ? packData.shots.map(String) : [],
+                        duration: dur,
+                        visualStyle: String(packObj?.visualStyle ?? ""),
+                        shots,
                     });
 
                 const promptRelPath = `${packRelDir}/视频生成提示词.md`;
                 await store.writeProjectFile(projectId, promptRelPath, md);
                 if (!firstPromptRelPath) firstPromptRelPath = promptRelPath;
+            }
+        } else {
+            const packsPerEp = shotDuration === 30 ? 2 : 4;
+            for (const ep of episodes) {
+                const aiPrompt = [
+                    `你是 AI 影视分镜导演。请将以下《第 ${ep.epNum} 集》完整剧本拆分为 ${packsPerEp} 个连续的 ${shotDuration} 秒视频生成包（共 60 秒，完整覆盖本集开篇钩子、冲突推进到结尾卡点，不要遗漏剧情）。`,
+                    "每个包拆分为 5 段镜头（shots 数组长度必须为 5）。",
+                    "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
+                    "[",
+                    '  { "visualStyle": "本段 9:16 竖屏电影视觉风格与布光描述", "shots": ["第1段画面描述，包含 @角色_主角.png 和 @场景_主场景.png", "第2段...", "第3段...", "第4段...", "第5段..."] }',
+                    "]",
+                    "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
+                    `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 3500)}`,
+                ].join("\n");
+                await requireD3Spend(store, projectId);
+                const raw = await callHostTextModel(storage!, options.model, aiPrompt);
+                const parsed = parseJsonFromAi(raw);
+                if (!Array.isArray(parsed) || parsed.length < packsPerEp) {
+                    throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集分镜模型未返回完整的 ${packsPerEp} 个镜头包，请重试`, 422);
+                }
+                const epPacks = parsed as Array<{ visualStyle?: unknown; shots?: unknown[] }>;
+
+                for (let p = 0; p < packsPerEp; p += 1) {
+                    packCounter += 1;
+                    const packName = `镜头${packCounter}-${shotDuration}秒`;
+                    const packRelDir = `${outputDir}/${packName}`;
+                    const packAbsDir = path.join(projectDir, packRelDir);
+                    await mkdir(packAbsDir);
+                    await writeFile(path.join(packAbsDir, "角色_主角.png"), PLACEHOLDER_PNG);
+                    await writeFile(path.join(packAbsDir, "场景_主场景.png"), PLACEHOLDER_PNG);
+
+                    const packData = epPacks[p] ?? {};
+                    const shots = Array.isArray(packData.shots) ? packData.shots.map(extractShotText).filter(Boolean) : [];
+                    if (shots.length < 5) {
+                        throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集第 ${p + 1} 个镜头包仅返回 ${shots.length} 条有效分镜（需 5 条），请重试`, 422);
+                    }
+                    const md = track === "S"
+                        ? buildTrackSMarkdown({
+                            epNum: ep.epNum,
+                            packIndex: packCounter,
+                            duration: shotDuration,
+                            visualStyle: String(packData.visualStyle ?? ""),
+                            shots,
+                        })
+                        : buildTrackJMarkdown({
+                            epNum: ep.epNum,
+                            packIndex: packCounter,
+                            duration: shotDuration,
+                            visualStyle: String(packData.visualStyle ?? ""),
+                            shots,
+                        });
+
+                    const promptRelPath = `${packRelDir}/视频生成提示词.md`;
+                    await store.writeProjectFile(projectId, promptRelPath, md);
+                    if (!firstPromptRelPath) firstPromptRelPath = promptRelPath;
+                }
             }
         }
 
