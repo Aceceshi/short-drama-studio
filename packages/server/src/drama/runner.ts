@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
@@ -127,6 +127,14 @@ async function markGateExecution(
     return project;
 }
 
+async function requireD3Spend(store: DramaWorkspaceStore, id: string) {
+    const state = await store.getProject(id);
+    if (state.gates.G7.status !== "GO" || !state.d3Enabled || state.d3SpendAuthorized !== true ||
+        ["LOCKED", "ESCALATED"].includes(state.gates.G8.status)) {
+        throw new DramaGateError("D3_SPEND_LOCKED", "请先启动 D3 并开启消费授权", 409);
+    }
+}
+
 export async function autofixGateValidation(
     store: DramaWorkspaceStore,
     storage: FsStorage | undefined,
@@ -190,6 +198,7 @@ export async function autofixGateValidation(
             `\n【校验报告】：\n${JSON.stringify(currentVal.report, null, 2).slice(0, 3000)}`,
             `\n【原提示词】：\n${currentText}`,
         ].join("\n");
+        await requireD3Spend(store, projectId);
         const fixed = stripMarkdownFence(await callHostTextModel(storage, options.model, prompt));
         await store.writeProjectFile(projectId, promptRelPath, `${fixed}\n`);
         const nextVal = await runDramaValidation(projectDir, { kind: "d3", targetPath: packRelDir, track });
@@ -542,23 +551,22 @@ export async function runGateStep(
         const track = options.track === "S" ? "S" : "J";
         const script = await readIfExists(store, projectId, "04-剧本正文/第001-003集.md");
         const episodes = splitScriptIntoEpisodes(script);
+        const useModel = storage && options.model?.groupId && options.model.model && options.model.scriptId;
+        if (useModel) await requireD3Spend(store, projectId);
         const d3RootAbs = path.join(projectDir, "08-AI制作衔接");
         await mkdir(d3RootAbs, { recursive: true });
 
-        // Clean existing lens pack directories so re-runs stay consistent
-        const existingEntries = await readdir(d3RootAbs, { withFileTypes: true }).catch(() => []);
-        for (const entry of existingEntries) {
-            if (entry.isDirectory() && /^镜头\d+-/.test(entry.name)) {
-                await rm(path.join(d3RootAbs, entry.name), { recursive: true, force: true });
-            }
-        }
+        const hasPacks = (await readdir(d3RootAbs)).some((name) => /^镜头\d+-/.test(name));
+        const outputDir = hasPacks
+            ? path.basename(await mkdtemp(path.join(projectDir, "D3-草稿-")))
+            : "08-AI制作衔接";
 
         let packCounter = 0;
         let firstPromptRelPath = "";
 
         for (const ep of episodes) {
             let epPacks: Array<{ visualStyle?: string; shots?: string[] }> = [];
-            if (storage && options.model?.groupId && options.model.model && options.model.scriptId) {
+            if (storage && useModel) {
                 const aiPrompt = [
                     `你是 AI 影视分镜导演。请将以下《第 ${ep.epNum} 集》完整剧本拆分为 4 个连续的 15 秒视频生成包（共 60 秒，完整覆盖本集开篇钩子、冲突推进到结尾卡点，不要遗漏剧情）。`,
                     "每个 15 秒包拆分为 5 个 3 秒镜头（shots 数组长度必须为 5）。",
@@ -569,15 +577,13 @@ export async function runGateStep(
                     "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
                     `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 3500)}`,
                 ].join("\n");
-                try {
-                    const raw = await callHostTextModel(storage, options.model, aiPrompt);
-                    const parsed = parseJsonFromAi(raw);
-                    if (Array.isArray(parsed)) {
-                        epPacks = parsed as Array<{ visualStyle?: string; shots?: string[] }>;
-                    }
-                } catch {
-                    epPacks = [];
+                await requireD3Spend(store, projectId);
+                const raw = await callHostTextModel(storage, options.model, aiPrompt);
+                const parsed = parseJsonFromAi(raw);
+                if (!Array.isArray(parsed)) {
+                    throw new DramaGateError("INVALID_STORYBOARD", "分镜模型未返回镜头数组", 422);
                 }
+                epPacks = parsed;
             }
 
             // Ensure 4 packs per episode (60s total)
@@ -585,9 +591,9 @@ export async function runGateStep(
             for (let p = 0; p < Math.min(targetPackCount, 4); p += 1) {
                 packCounter += 1;
                 const packName = `镜头${packCounter}-15秒`;
-                const packRelDir = `08-AI制作衔接/${packName}`;
+                const packRelDir = `${outputDir}/${packName}`;
                 const packAbsDir = path.join(projectDir, packRelDir);
-                await mkdir(packAbsDir, { recursive: true });
+                await mkdir(packAbsDir);
                 await writeFile(path.join(packAbsDir, "角色_主角.png"), PLACEHOLDER_PNG);
                 await writeFile(path.join(packAbsDir, "场景_主场景.png"), PLACEHOLDER_PNG);
 
@@ -607,9 +613,15 @@ export async function runGateStep(
 
         const validation = await runDramaValidation(projectDir, {
             kind: "d3",
-            targetPath: "08-AI制作衔接",
+            targetPath: outputDir,
             track,
         });
+        if (hasPacks) {
+            return {
+                gate, outputFile: firstPromptRelPath, validation, project: await store.getProject(projectId),
+                summary: `已保存到 ${outputDir}（校验 exit=${validation.exitCode}），当前镜头包和门禁状态保持不变`,
+            };
+        }
         const updated = await markGateExecution(store, projectId, gate, validation);
         return {
             gate,

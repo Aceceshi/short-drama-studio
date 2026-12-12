@@ -213,6 +213,7 @@ export function applyGateTransition(
     }
 
     if (input.action === "recycle") {
+        next.d3SpendAuthorized = false;
         const target = input.targetGate ?? gateId;
         if (!GATE_ORDER.includes(target)) {
             throw new DramaGateError("INVALID_TARGET_GATE", `无效的退回目标门禁: ${target}`, 400);

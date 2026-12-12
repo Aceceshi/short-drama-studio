@@ -332,7 +332,10 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
         handleRoute(async (req, res) => {
             const id = String(req.params.id);
             const project = await store.getProject(id);
-            const authorized = Boolean(req.body?.authorized);
+            const authorized = req.body?.authorized;
+            if (typeof authorized !== "boolean") {
+                throw new DramaGateError("INVALID_AUTHORIZATION", "消费授权必须为布尔值", 400);
+            }
             if (authorized && project.gates.G7.status !== "GO") {
                 throw new DramaGateError(
                     "G7_NOT_GO",
