@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { reviseShot } from "@workbench/lib/canvas/storyboard";
 import { createPortal } from "react-dom";
 import { ChevronRight, RefreshCw, Star } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +17,7 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
     const { node, theme, expanded } = ctx;
     const [editing, setEditing] = useState(false);
     const [hoverRect, setHoverRect] = useState<DOMRect | null>(null);
+    const saveBeforeEdit = useRef(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const hoverTimerRef = useRef<number | null>(null);
@@ -72,6 +74,15 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
     };
 
     const update = (content: string) => {
+        if (node.metadata?.dramaLocked) return;
+        if (saveBeforeEdit.current && content !== node.metadata?.content) {
+            saveBeforeEdit.current = false;
+            void ctx.transact([reviseShot(node, content, "编辑")]).catch(error => {
+                saveBeforeEdit.current = true;
+                if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error);
+            });
+            return;
+        }
         void ctx.commands.execute(nodeSetTextContent, { nodeId: node.id, content }, { scope: ctx.scope }).catch((error) => { if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); });
     };
 
@@ -91,7 +102,17 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
 
     return <CanvasNodeBatchFrame batchCount={texts.length} expanded={expanded}>
         {expanded ? texts.filter((text) => text.id !== primaryId).map((text, index) => <ExpandedTextCard key={text.id} ctx={ctx} text={text} index={index} onSetPrimary={() => selectPrimary(text.id)} />) : null}
-        <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl" onDoubleClick={(event) => { event.stopPropagation(); setEditing(true); }}>
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl" onDoubleClick={(event) => {
+            event.stopPropagation();
+            if (node.metadata?.dramaLocked) {
+                toast.info("请先在分镜管理中解锁。");
+                return;
+            }
+            if (editing) return;
+            saveBeforeEdit.current = node.metadata?.dramaRole === "storyboard-prompt";
+            if (saveBeforeEdit.current && node.metadata?.status === "loading") return;
+            setEditing(true);
+        }}>
             {editing ? <CanvasResourceMentionTextarea
                 ref={textarea}
                 className={`thin-scrollbar m-0 block h-full w-full resize-none appearance-none overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent font-mono outline-none select-text ${padding}`}
