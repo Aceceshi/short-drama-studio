@@ -1,4 +1,4 @@
-import { BookOpen, FolderPlus, LoaderCircle, Plus, Send, SlidersHorizontal, Square, X } from "lucide-react";
+import { BookOpen, FolderPlus, LoaderCircle, Plus, Send, SlidersHorizontal, Sparkles, Square, X } from "lucide-react";
 import { useId, useRef, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -24,7 +24,7 @@ const createTypes = [["agent", "Agent 模式", "Agent"], ["image", "图片创作
 
 type UpdateAiConfig = <K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => unknown;
 
-export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, references, running, config, updateConfig, onGenerate, onAddFiles, onRemoveReference, onPreviewReference, onOpenPrompts, onOpenAssets, openConfigDialog, onStop, inline = false }: {
+export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, references, running, config, updateConfig, onGenerate, onAddFiles, onRemoveReference, onPreviewReference, onOpenPrompts, onOpenAssets, onOpenSkills, selectedSkillCount = 0, openConfigDialog, onStop, inline = false }: {
     type: CreateMode;
     onTypeChange: (type: CreateMode) => void;
     prompt: string;
@@ -39,6 +39,8 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
     onPreviewReference: (reference: ReferenceImage, references?: ReferenceImage[]) => void;
     onOpenPrompts: () => void;
     onOpenAssets: () => void;
+    onOpenSkills: () => void;
+    selectedSkillCount?: number;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
     onStop?: () => void;
     inline?: boolean;
@@ -158,6 +160,12 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                     <TooltipProvider>
                         <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
+                        <ComposerTool
+                            label={selectedSkillCount ? `技能管理（已挂载 ${selectedSkillCount} 个）` : "上传 / 管理技能"}
+                            icon={<Sparkles className="size-4" />}
+                            badge={selectedSkillCount || undefined}
+                            onClick={onOpenSkills}
+                        />
                     </TooltipProvider>
                     <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
                         {running && onStop ? <Square className="size-4 fill-current" /> : running ? <LoaderCircle className="animate-spin" /> : <Send />}
@@ -180,11 +188,18 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
     );
 }
 
-function ComposerTool({ label, icon, onClick }: { label: string; icon: ReactNode; onClick: () => void }) {
+function ComposerTool({ label, icon, badge, onClick }: { label: string; icon: ReactNode; badge?: number; onClick: () => void }) {
     return (
         <Tooltip>
             <TooltipTrigger asChild>
-                <Button type="button" variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}>{icon}</Button>
+                <Button type="button" variant="ghost" size="icon-sm" className="relative" aria-label={label} onClick={onClick}>
+                    {icon}
+                    {badge ? (
+                        <span className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-foreground text-[10px] font-medium leading-none text-background">
+                            {badge}
+                        </span>
+                    ) : null}
+                </Button>
             </TooltipTrigger>
             <TooltipContent>{label}</TooltipContent>
         </Tooltip>

@@ -8,6 +8,8 @@ import { hasToolCall, type ModelMessage } from "ai";
 import type { TextAgentResult } from "@workbench/services/api/text-agent";
 import type { ReferenceImage } from "@workbench/types/image";
 import { agentTitle, deleteAgentThread, readAgentThreads, saveAgentThread, type CreateAgentItem, type CreateAgentThread } from "@workbench/services/create/agent-logs";
+import { buildSkillsSystemPrompt } from "@workbench/lib/agent/skill-tools";
+import { ensureAgentSkillsLoaded, useAgentSkillStore } from "@workbench/stores/use-agent-skill-store";
 import { createAgentSystemPrompt, createCreateAgentTools } from "./create-agent-tools";
 
 type SendOptions = { references: ReferenceImage[] };
@@ -110,8 +112,14 @@ export function useCreateAgent({ config, openConfigDialog }: {
         let assistantId = "";
         let pendingReasoning = "";
         try {
-            await Promise.all([callScriptsReady, channelWrites.flush()]);
+            await Promise.all([callScriptsReady, channelWrites.flush(), ensureAgentSkillsLoaded()]);
             signal.throwIfAborted();
+            const skillState = useAgentSkillStore.getState();
+            const selectedIds = new Set(skillState.selectedSkillIds["create"] ?? []);
+            const selectedSkills = skillState.skills.filter((skill) => selectedIds.has(skill.id));
+            const enabledSkills = skillState.skills.filter((skill) => skill.enabled);
+            const skillsPrompt = buildSkillsSystemPrompt(selectedSkills, enabledSkills);
+            const systemPrompt = skillsPrompt ? `${createAgentSystemPrompt}\n\n${skillsPrompt}` : createAgentSystemPrompt;
             if (getModelConfigIssue(config, config.textModel)) {
                 openConfigDialog(true);
                 throw new Error("TEXT_CONFIG_MISSING");
@@ -124,7 +132,7 @@ export function useCreateAgent({ config, openConfigDialog }: {
                 config: requestConfig,
                 tools: createCreateAgentTools(),
                 stopWhen: hasToolCall("generate_image", "generate_video", "generate_audio"),
-                messages: [{ role: "system", content: createAgentSystemPrompt }, ...messages],
+                messages: [{ role: "system", content: systemPrompt }, ...messages],
                 contextTokens: latest.contextTokens,
                 signal,
                 onAgentCompacting: (value) => setCompacting(value),

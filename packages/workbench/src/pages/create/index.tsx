@@ -12,7 +12,9 @@ import { GenerationWorkspaceSheet } from "@workbench/components/generation-histo
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { ImagePreviewGroup } from "@workbench/components/ui/image-preview-group";
 import { PromptSelectDialog } from "@workbench/components/prompts/prompt-select-dialog";
+import { AgentSkillsView } from "@workbench/components/agent/agent-skills-view";
 import { AssetPickerModal } from "@workbench/components/canvas/asset-picker-modal";
+import { useAgentSkillStore } from "@workbench/stores/use-agent-skill-store";
 import { useGroupedImagePreview } from "@workbench/hooks/use-grouped-image-preview";
 import { useReferenceImages } from "@workbench/hooks/use-reference-images";
 import { useReferencePaste } from "@workbench/hooks/use-reference-paste";
@@ -62,7 +64,9 @@ export default function CreatePage() {
     const [referenceFilesReady, setReferenceFilesReady] = useState(true);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [skillsOpen, setSkillsOpen] = useState(false);
     const [historyOpen, setHistoryOpen] = useState(false);
+    const selectedSkillCount = useAgentSkillStore((state) => state.selectedSkillIds["create"]?.length ?? 0);
     const feed = useRef<HTMLDivElement>(null);
     const touched = useRef(false);
     const pageSignal = useRef(new AbortController());
@@ -467,6 +471,8 @@ export default function CreatePage() {
         },
         onOpenPrompts: () => setPromptDialogOpen(true),
         onOpenAssets: () => setAssetPickerOpen(true),
+        onOpenSkills: () => setSkillsOpen(true),
+        selectedSkillCount,
         openConfigDialog,
         onStop: agentRunning ? agent.stop : undefined,
     };
@@ -511,6 +517,11 @@ export default function CreatePage() {
             </section>
             <GenerationWorkspaceSheet title="创作记录" open={historyOpen} onOpenChange={setHistoryOpen} height="min(736px, 100dvh)">
                 <CreateHistory sessions={sessions} activeId={activeSessionId} onSelect={(id) => { openSession(id); setHistoryOpen(false); }} onCreate={() => { createSession(); setHistoryOpen(false); }} onDelete={(id) => void deleteSession(id)} className="border-r-0 p-0" />
+            </GenerationWorkspaceSheet>
+            <GenerationWorkspaceSheet title="技能上传与管理" open={skillsOpen} onOpenChange={setSkillsOpen} height="min(736px, 100dvh)">
+                <div className="flex min-h-0 flex-1 flex-col">
+                    <AgentSkillsView projectId="create" onUseSkill={() => setSkillsOpen(false)} />
+                </div>
             </GenerationWorkspaceSheet>
             <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
             <AssetPickerModal open={assetPickerOpen} parentSignal={pageSignal.current.signal} onInsert={insertPickedAsset} onClose={() => setAssetPickerOpen(false)} />

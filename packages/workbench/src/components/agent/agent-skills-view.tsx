@@ -19,8 +19,9 @@ import "./agent-history.css";
 
 const EMPTY_IDS: string[] = [];
 
-export function AgentSkillsView() {
-    const projectId = useMatch("/canvas/:id")!.params.id!;
+export function AgentSkillsView({ projectId: propProjectId, onUseSkill }: { projectId?: string; onUseSkill?: () => void } = {}) {
+    const matchProjectId = useMatch("/canvas/:id")?.params.id;
+    const projectId = propProjectId ?? matchProjectId ?? "create";
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const skills = useAgentSkillStore((state) => state.skills);
     const ready = useAgentSkillStore((state) => state.ready);
@@ -48,7 +49,7 @@ export function AgentSkillsView() {
         input.setAttribute("directory", "");
     }, []);
 
-    if (deleteConfirmId && (!panelOpen || !skills.some((skill) => skill.id === deleteConfirmId))) {
+    if (deleteConfirmId && ((!onUseSkill && !panelOpen) || !skills.some((skill) => skill.id === deleteConfirmId))) {
         setDeleteConfirmId(null);
     }
 
@@ -83,7 +84,11 @@ export function AgentSkillsView() {
     const useSkillInChat = (skillId: string) => {
         const store = useAgentSkillStore.getState();
         store.selectSkillForChat(projectId, skillId);
-        useAgentStore.getState().setAgentState({ activeTab: "chat" });
+        if (onUseSkill) {
+            onUseSkill();
+        } else {
+            useAgentStore.getState().setAgentState({ activeTab: "chat" });
+        }
     };
 
     return (
