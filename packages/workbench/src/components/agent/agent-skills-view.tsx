@@ -4,7 +4,7 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
 import { Switch } from "@infinite-canvas/plugin-sdk/ui/switch";
-import { ChevronDown, ChevronRight, CircleAlert, FileArchive, FileText, FolderUp, Play, Sparkles, Trash2 } from "lucide-react";
+import { CheckSquare, ChevronDown, ChevronRight, CircleAlert, FileArchive, FileText, FolderUp, Play, Sparkles, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import dayjs from "dayjs";
 
@@ -81,8 +81,24 @@ export function AgentSkillsView({ projectId: propProjectId, onUseSkill }: { proj
         void commitImport(() => parseDroppedSkillData(event.dataTransfer));
     };
 
-    const useSkillInChat = (skillId: string) => {
+    const toggleSkillSelection = (skillId: string, enabled: boolean) => {
         const store = useAgentSkillStore.getState();
+        const isCurrentlySelected = (store.selectedSkillIds[projectId] ?? []).includes(skillId);
+        if (!isCurrentlySelected && !enabled) {
+            void store.setSkillEnabled(skillId, true).catch(() => {
+                toast.error("技能状态保存失败。", workbenchMessageOptions.error);
+            });
+        }
+        store.toggleSkillForChat(projectId, skillId);
+    };
+
+    const useSkillInChat = (skillId: string, enabled: boolean) => {
+        const store = useAgentSkillStore.getState();
+        if (!enabled) {
+            void store.setSkillEnabled(skillId, true).catch(() => {
+                toast.error("技能状态保存失败。", workbenchMessageOptions.error);
+            });
+        }
         store.selectSkillForChat(projectId, skillId);
         if (onUseSkill) {
             onUseSkill();
@@ -236,10 +252,20 @@ export function AgentSkillsView({ projectId: propProjectId, onUseSkill }: { proj
                                                 variant="ghost"
                                                 size="xs"
                                                 disabled={busy}
-                                                onClick={() => useSkillInChat(skill.id)}
+                                                onClick={() => toggleSkillSelection(skill.id, skill.enabled)}
+                                            >
+                                                {isSelected ? <CheckSquare className="size-3" /> : <Square className="size-3" />}
+                                                <span>{isSelected ? "已勾选" : "勾选"}</span>
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="xs"
+                                                disabled={busy}
+                                                onClick={() => useSkillInChat(skill.id, skill.enabled)}
                                             >
                                                 <Play className="size-3" />
-                                                <span>{isSelected ? "去聊天" : "使用"}</span>
+                                                <span>去聊天</span>
                                             </Button>
                                             <Popover
                                                 open={panelOpen && deleteConfirmId === skill.id}

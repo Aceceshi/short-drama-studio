@@ -118,7 +118,7 @@ export const useAgentSkillStore = create<AgentSkillStore>()((set, get) => ({
                 : {
                     ...pkg,
                     id: nanoid(),
-                    enabled: true,
+                    enabled: false,
                     createdAt: now,
                     updatedAt: now,
                 };
@@ -143,10 +143,20 @@ export const useAgentSkillStore = create<AgentSkillStore>()((set, get) => ({
         if (!target || target.enabled === enabled) return;
         const updated: AgentSkill = { ...target, enabled, updatedAt: new Date().toISOString() };
         await storage.skills.setItem(id, updated);
-        set((state) => ({
-            skills: sortSkills(state.skills.map((skill) => (skill.id === id ? updated : skill))),
-            storageError: false,
-        }));
+        set((state) => {
+            const nextSelected: Record<string, string[]> = {};
+            if (!enabled) {
+                for (const [projectId, ids] of Object.entries(state.selectedSkillIds)) {
+                    const filtered = ids.filter((selectedId) => selectedId !== id);
+                    if (filtered.length) nextSelected[projectId] = filtered;
+                }
+            }
+            return {
+                skills: sortSkills(state.skills.map((skill) => (skill.id === id ? updated : skill))),
+                storageError: false,
+                selectedSkillIds: enabled ? state.selectedSkillIds : nextSelected,
+            };
+        });
     },
 
     async deleteSkill(id) {
