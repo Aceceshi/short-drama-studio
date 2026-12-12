@@ -25,8 +25,7 @@ import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
-import { useAssetStore } from "@workbench/stores/use-asset-store";
-import { getDataUrlByteSize } from "@workbench/lib/image-utils";
+import { saveNodeAsset } from "@workbench/lib/canvas/save-node-asset";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
@@ -85,7 +84,6 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const projectId = session.projectId;
     const nodesRef = useMemo(() => ({ get current() { return session.getSnapshot().nodes; } }), [session]);
     const connectionsRef = useMemo(() => ({ get current() { return session.getSnapshot().connections; } }), [session]);
@@ -835,52 +833,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         [setDialogNodeId],
     );
 
-    const saveNodeAsset = useCallback(
-        async (node: CanvasNodeData, context: CommandContext) => {
-            const resource = readNodeResource(node, "execute", context.scope);
-            if (resource?.kind === "text") {
-                const content = resource.text;
-                if (!content) throw new PluginError("PLUGIN_OPERATION_FAILED");
-                addAsset({ kind: "text", title: node.metadata?.prompt?.slice(0, 24) || "画布文本", coverUrl: "", source: "Canvas", data: { content }, metadata: { source: "canvas", nodeId: node.id } });
-                toast.success("已加入我的资产", workbenchMessageOptions.success);
-                return;
-            }
-            if (resource?.kind === "video") {
-                if (!(resource.storageKey || resource.url)) throw new PluginError("PLUGIN_OPERATION_FAILED");
-                addAsset({
-                    kind: "video",
-                    title: node.metadata?.prompt?.slice(0, 24) || "画布视频",
-                    coverUrl: "",
-                    source: "Canvas",
-                    data: { url: resource.url, storageKey: resource.storageKey, width: node.width, height: node.height, bytes: node.metadata?.bytes || 0, mimeType: node.metadata?.mimeType || "video/mp4" },
-                    metadata: { source: "canvas", nodeId: node.id, prompt: node.metadata?.prompt },
-                });
-                toast.success("已加入我的资产", workbenchMessageOptions.success);
-                return;
-            }
-            if (resource?.kind !== "image" || !(resource.storageKey || resource.url)) throw new PluginError("PLUGIN_OPERATION_FAILED");
-            addAsset({
-                kind: "image",
-                title: node.metadata?.prompt?.slice(0, 24) || "画布图片",
-                coverUrl: "",
-                source: "Canvas",
-                data: {
-                    dataUrl: resource.url,
-                    storageKey: resource.storageKey,
-                    width: node.metadata?.naturalWidth || node.width,
-                    height: node.metadata?.naturalHeight || node.height,
-                    bytes: node.metadata?.bytes || (resource.url ? getDataUrlByteSize(resource.url) : 0),
-                    mimeType: node.metadata?.mimeType || "image/png",
-                },
-                metadata: { source: "canvas", nodeId: node.id, prompt: node.metadata?.prompt },
-            });
-            toast.success("已加入我的资产", workbenchMessageOptions.success);
-        },
-        [addAsset],
-    );
-
-    const handlers = useRef({ handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig });
-    useLayoutEffect(() => { handlers.current = { handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig }; });
+    const handlers = useRef({ handleGenerateNode, handleRetryNode, generateImageFromTextNode, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig });
+    useLayoutEffect(() => { handlers.current = { handleGenerateNode, handleRetryNode, generateImageFromTextNode, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig }; });
     useLayoutEffect(() => {
         const getNode = (nodeId: string, context: CommandContext) => {
             context.signal.throwIfAborted();
@@ -918,7 +872,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         disposers.push(bindHostActions(session, {
             ...createImageEditCommands({ session, getConfig: () => handlers.current.effectiveConfig, startGenerationRequest, finishGenerationRequest, task, applyImageResult, setRunningNodeId }),
             nodeCreateImageFromText: ({ nodeId }, context) => handlers.current.generateImageFromTextNode(getNode(nodeId, context), context),
-            nodeSaveAsset: ({ nodeId }, context) => handlers.current.saveNodeAsset(getNode(nodeId, context), context),
+            nodeSaveAsset: ({ nodeId }, context) => saveNodeAsset(getNode(nodeId, context), context),
             nodeSelectReferences: ({ nodeId }, context) => {
                 getNode(nodeId, context);
                 context.canvas!.setSelection({ nodeIds: [nodeId], connectionId: null });
