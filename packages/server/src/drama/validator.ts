@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { CANON_FILE, checkCanonContinuity } from "./canon.js";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,6 +10,20 @@ import { resolveSafeProjectPath } from "./workspace.js";
 import type { DramaTier, ValidationKind, ValidationRunSummary } from "./types.js";
 
 const execFileAsync = promisify(execFile);
+
+/** Reserve at least three episodes for the final batch (BLK-09). */
+export function writingBatchSize(remaining: number): number {
+    return remaining <= 5 ? remaining : Math.min(5, remaining - 3);
+}
+
+/** Keep the same heading convention as the Python validator. */
+export function writingEpisodes(text: string, first = 1): string[] {
+    const headings = [...text.matchAll(/^[ \t]*#{0,3}[ \t]*第[ \t]*(\d+)[ \t]*集(?![\p{L}\p{N}_]).*$/gmu)];
+    if (headings.some((heading, index) => Number(heading[1]) !== first + index)) {
+        throw new DramaGateError("EPISODE_ORDER", `集号应从第 ${first} 集开始连续递增，请检查缺集、重复或乱序`, 422);
+    }
+    return headings.map((heading, index) => text.slice(heading.index, headings[index + 1]?.index));
+}
 
 export interface RunValidationOptions {
     kind: ValidationKind;
@@ -89,15 +104,23 @@ export async function runDramaValidation(
         let scriptName = "";
         let targetRel = "";
         let args: string[] = [];
+        let script = "";
+        let canon = "";
+        let episodes: string[] = [];
 
         if (options.kind === "g4") {
             scriptName = "check_g4_v22.py";
-            targetRel = options.targetPath?.trim() || "04-剧本正文/第001-003集.md";
+            targetRel = options.targetPath?.trim() || "04-剧本正文/剧本正文.md";
+            if (targetRel === "04-剧本正文/剧本正文.md" && !(await fileExists(path.join(projectDir, targetRel)))) {
+                targetRel = "04-剧本正文/第001-003集.md";
+            }
             const targetAbs = resolveSafeProjectPath(projectDir, targetRel);
             if (!(await fileExists(targetAbs))) {
                 throw new DramaGateError("TARGET_NOT_FOUND", `待校验剧本文件不存在: ${targetRel}`, 404);
             }
-            const canonAbs = path.join(projectDir, "06-Canon圣经与伏笔台账.md");
+            script = await readFile(targetAbs, "utf8");
+            episodes = writingEpisodes(script);
+            const canonAbs = path.join(projectDir, CANON_FILE);
             args = [
                 path.join(scriptsDir, scriptName),
                 targetAbs,
@@ -107,6 +130,7 @@ export async function runDramaValidation(
                 reportJsonPath,
             ];
             if (await fileExists(canonAbs)) {
+                canon = await readFile(canonAbs, "utf8");
                 args.push("--canon", canonAbs);
             }
         } else if (options.kind === "delivery") {
@@ -140,10 +164,41 @@ export async function runDramaValidation(
             throw new DramaGateError("INVALID_VALIDATION_KIND", `不支持的校验类型: ${String(options.kind)}`, 400);
         }
 
-        const result = await executePython(args);
+        const batches = [];
+        if (episodes.length > 5) {
+            for (let i = 0; i < episodes.length;) {
+                const end = i + writingBatchSize(episodes.length - i);
+                args[1] = path.join(tempDir, `batch-${i + 1}-${end}.md`);
+                await writeFile(args[1], episodes.slice(i, end).join(""));
+                const result = await executePython(args);
+                if (!(await fileExists(reportJsonPath))) {
+                    throw new DramaGateError("VALIDATOR_EXEC_FAILED", "未收到分批校验报告", 500);
+                }
+                const report: unknown = JSON.parse(await readFile(reportJsonPath, "utf8"));
+                if (!report || typeof report !== "object" ||
+                    !("blocks" in report) || !Array.isArray(report.blocks) ||
+                    !("warnings" in report) || !Array.isArray(report.warnings)) {
+                    throw new DramaGateError("INVALID_REPORT", "分批校验报告缺少诊断列表", 500);
+                }
+                await rm(reportJsonPath);
+                batches.push({ ...result, report, blocks: report.blocks, warnings: report.warnings });
+                i = end;
+            }
+        }
+        const result = batches.length ? {
+            exitCode: batches.find((batch) => batch.exitCode !== 0)?.exitCode ?? 0,
+            stdout: batches.map((batch) => batch.stdout).join("\n"),
+            stderr: batches.map((batch) => batch.stderr).join("\n"),
+        } : await executePython(args);
         let report: unknown = null;
 
-        if (options.kind === "delivery") {
+        if (batches.length) {
+            report = {
+                batches: batches.map((batch) => batch.report),
+                blocks: batches.flatMap((batch) => batch.blocks),
+                warnings: batches.flatMap((batch) => batch.warnings),
+            };
+        } else if (options.kind === "delivery") {
             try {
                 report = JSON.parse(result.stdout);
             } catch {
@@ -157,7 +212,7 @@ export async function runDramaValidation(
             }
         }
 
-        return {
+        const validation: ValidationRunSummary = {
             id: `val-${randomUUID().slice(0, 8)}`,
             kind: options.kind,
             targetPath: targetRel,
@@ -169,6 +224,25 @@ export async function runDramaValidation(
             stdout: result.stdout.trim(),
             stderr: result.stderr.trim(),
         };
+        if (options.kind !== "g4") return validation;
+        let cardsPath = path.join(projectDir, "03-故事卡/分集故事卡.md");
+        if (!(await fileExists(cardsPath))) {
+            cardsPath = path.join(projectDir, "03-故事卡/第01-10集故事卡.md");
+        }
+        if (await fileExists(cardsPath)) {
+            const count = writingEpisodes(await readFile(cardsPath, "utf8")).length;
+            if (count && count !== episodes.length) {
+                const data = report && typeof report === "object" ? report : {};
+                const blocks = "blocks" in data && Array.isArray(data.blocks) ? data.blocks : [];
+                validation.passed = false;
+                validation.exitCode = 2;
+                validation.report = {
+                    ...data, verdict: "BLOCK",
+                    blocks: [...blocks, { rule: "EPISODE_COUNT", detail: `正文 ${episodes.length} 集，故事卡 ${count} 集，请核对集数` }],
+                };
+            }
+        }
+        return checkCanonContinuity(canon, script, validation);
     } finally {
         await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }

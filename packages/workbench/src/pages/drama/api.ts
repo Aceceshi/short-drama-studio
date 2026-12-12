@@ -35,6 +35,9 @@ export interface GateRecord {
 }
 
 export interface RecycleTicket {
+    status?: "OPEN" | "REVALIDATED";
+    revalidatedAt?: string;
+    approval?: { approver: string; note: string; approvedAt: string };
     id: string;
     fromGate: GateId;
     targetGate: GateId;
@@ -163,6 +166,7 @@ export function runDramaGateStep(
     projectId: string,
     gate: GateId,
     payload: {
+        episodeCount?: number;
         model?: { groupId: string; model: string; scriptId: string };
         track?: "J" | "S";
     },

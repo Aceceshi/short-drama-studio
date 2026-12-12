@@ -21,6 +21,9 @@ export interface GateRecord {
 }
 
 export interface RecycleTicket {
+    status?: "OPEN" | "REVALIDATED";
+    revalidatedAt?: string;
+    approval?: { approver: string; note: string; approvedAt: string };
     id: string;
     fromGate: GateId;
     targetGate: GateId;

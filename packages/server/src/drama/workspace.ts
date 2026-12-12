@@ -1,6 +1,7 @@
 import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { CANON_FILE, NAME_HEADER, canonVersion, createCanon, reviseCanon } from "./canon.js";
 import { createInitialGates, DramaGateError, isUpstreamReadOnlyPath } from "./gates.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
 import type {
@@ -91,8 +92,7 @@ export class DramaWorkspaceStore {
             const statePath = path.join(this.rootDir, entry.name, STATE_FILE_NAME);
             if (!(await exists(statePath))) continue;
             try {
-                const raw = await readFile(statePath, "utf8");
-                projects.push(JSON.parse(raw) as DramaProjectState);
+                projects.push(await this.getProject(entry.name));
             } catch {
                 // Ignore corrupted directories when listing
             }
@@ -107,7 +107,12 @@ export class DramaWorkspaceStore {
             throw new DramaGateError("PROJECT_NOT_FOUND", `找不到短剧项目: ${projectId}`, 404);
         }
         const raw = await readFile(statePath, "utf8");
-        return JSON.parse(raw) as DramaProjectState;
+        const project = JSON.parse(raw) as DramaProjectState;
+        const canonFile = path.join(this.getProjectDir(projectId), CANON_FILE);
+        if (await exists(canonFile)) {
+            project.canonVersion = canonVersion(await readFile(canonFile, "utf8")) ?? project.canonVersion;
+        }
+        return project;
     }
 
     async saveProject(state: DramaProjectState): Promise<void> {
@@ -152,20 +157,20 @@ export class DramaWorkspaceStore {
                 content: `# 02 方向卡与两版大纲\n\n> 前置门禁要求：需 G1${sourceMode === "original" ? "" : " 及 G1A"} 放行后施工。\n\n## 方向 A（强冲突快节奏）\n\n待填写。\n\n## 方向 B（强反转悬念）\n\n待填写。\n`,
             },
             {
-                rel: "03-故事卡/第01-10集故事卡.md",
-                content: `# 第 01-10 集故事卡\n\n- 批次目标：搭建开篇 3 秒钩子、核心冲突升级与第 10 集付费卡点。\n`,
+                rel: "03-故事卡/分集故事卡.md",
+                content: "# 分集故事卡\n",
             },
             {
-                rel: "04-剧本正文/第001-003集.md",
-                content: `# 第 1 集\n\n1-1 日 内 办公室\n人物：林晚、沈砚\n\n△ 林晚将辞职信拍在办公桌上。\n\n林晚：这份合同，我不签了。\n\n【卡点】沈砚抬眼，推过来一份股权转让书。\n`,
+                rel: "04-剧本正文/剧本正文.md",
+                content: "",
             },
             {
                 rel: "05-审稿与会诊记录.md",
                 content: `# 05 审稿与会诊记录\n\n记录 G2 / G5 / G6 阶段的多视角会诊意见与 Recycle 问题单闭环。\n`,
             },
             {
-                rel: "06-Canon圣经与伏笔台账.md",
-                content: `# 06 Canon 圣经与伏笔台账\n\n- Canon 版本：v0.1.0\n\n## 人物档案与禁用旧名映射\n\n| 正式角色名 | 身份定位 | 原著禁用旧名 |\n| --- | --- | --- |\n| 林晚 | 女主 | |\n| 沈砚 | 男主 | |\n\n## 伏笔台账\n\n| 编号 | 埋设集数 | 伏笔内容 | 计划回收 | 当前状态 |\n| --- | --- | --- | --- | --- |\n`,
+                rel: CANON_FILE,
+                content: createCanon(now),
             },
             {
                 rel: "07-交付自检清单.md",
@@ -183,7 +188,7 @@ export class DramaWorkspaceStore {
         if (sourceMode !== "original") {
             templates.splice(1, 0, {
                 rel: "01A-改编源文本提取与拆书映射.md",
-                content: `# 01A 改编源文本提取与拆书映射\n\n- 源类型：${sourceMode}\n\n## 新旧人名唯一映射表\n\n| 原著旧名（严禁泄露） | 剧本新名 | 备注 |\n| --- | --- | --- |\n`,
+                content: `# 01A 改编源文本提取与拆书映射\n\n- 源类型：${sourceMode}\n\n## 新旧人名唯一映射表\n\n${NAME_HEADER}\n| --- | --- | --- | --- |\n`,
             });
         }
 
@@ -200,7 +205,7 @@ export class DramaWorkspaceStore {
             tier,
             genre,
             logline,
-            canonVersion: "v0.1.0",
+            canonVersion: "v1.0",
             activeGate: "G1",
             upstreamReadOnly: false,
             d3Enabled: false,
@@ -254,7 +259,15 @@ export class DramaWorkspaceStore {
     async readProjectFile(projectId: string, relativePath: string): Promise<{ path: string; content: string; readOnly: boolean }> {
         const project = await this.getProject(projectId);
         const projectDir = this.getProjectDir(projectId);
-        const fullPath = resolveSafeProjectPath(projectDir, relativePath);
+        let fullPath = resolveSafeProjectPath(projectDir, relativePath);
+        if (!(await exists(fullPath))) {
+            const legacy = relativePath === "03-故事卡/分集故事卡.md"
+                ? "03-故事卡/第01-10集故事卡.md"
+                : relativePath === "04-剧本正文/剧本正文.md"
+                  ? "04-剧本正文/第001-003集.md"
+                  : null;
+            if (legacy) fullPath = resolveSafeProjectPath(projectDir, legacy);
+        }
         if (!(await exists(fullPath))) {
             throw new DramaGateError("FILE_NOT_FOUND", `文件不存在: ${relativePath}`, 404);
         }
@@ -266,7 +279,7 @@ export class DramaWorkspaceStore {
         };
     }
 
-    async writeProjectFile(projectId: string, relativePath: string, content: string): Promise<{ path: string; savedAt: string }> {
+    async writeProjectFile(projectId: string, relativePath: string, content: string, source: "editor" | "G1A" = "editor"): Promise<{ path: string; savedAt: string }> {
         const project = await this.getProject(projectId);
         if (project.upstreamReadOnly && isUpstreamReadOnlyPath(relativePath)) {
             throw new DramaGateError(
@@ -277,9 +290,26 @@ export class DramaWorkspaceStore {
         }
         const projectDir = this.getProjectDir(projectId);
         const fullPath = resolveSafeProjectPath(projectDir, relativePath);
+        const now = new Date().toISOString();
+        if (fullPath === path.resolve(projectDir, CANON_FILE)) {
+            const previous = await readFile(fullPath, "utf8");
+            content = reviseCanon(previous, content, now, source);
+            if (previous === content) return { path: CANON_FILE, savedAt: project.updatedAt };
+            const gate = project.gates[project.activeGate];
+            if ((gate.id === "G4" || gate.id === "G6") && (gate.status === "IN_PROGRESS" || gate.status === "RECYCLE")) {
+                gate.validationPassed = undefined;
+                gate.updatedAt = now;
+                if (project.lastValidation?.kind === "g4") project.lastValidation = undefined;
+            } else if (project.gates.G4.status === "GO" || gate.status === "ESCALATED") {
+                throw new DramaGateError("CANON_REVIEW_REQUIRED", "请先退回 G4 或进入 G6 复核，再修改 Canon。", 409);
+            }
+            const history = path.join(projectDir, ".canon");
+            await mkdir(history, { recursive: true });
+            await writeFile(path.join(history, `${project.canonVersion}-${randomUUID()}.md`), previous, { flag: "wx" });
+            project.canonVersion = canonVersion(content) ?? project.canonVersion;
+        }
         await mkdir(path.dirname(fullPath), { recursive: true });
         await writeFile(fullPath, content, "utf8");
-        const now = new Date().toISOString();
         project.updatedAt = now;
         await this.saveProject(project);
         return { path: relativePath.replace(/\\/g, "/"), savedAt: now };

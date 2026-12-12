@@ -22,7 +22,7 @@ export const GATE_META: Record<GateId, { label: string; phase: string }> = {
     G1: { label: "立项与分流", phase: "L1·P0" },
     G1A: { label: "改编拆书映射", phase: "L1·P0A" },
     G2: { label: "方向卡与双版大纲", phase: "L1·P1" },
-    G3: { label: "10集故事卡", phase: "L2·U1" },
+    G3: { label: "分集故事卡", phase: "L2·U1" },
     G4: { label: "分批正文与自动校验", phase: "L3·B1" },
     G5: { label: "多视角会诊与问题单", phase: "L3·B2" },
     G6: { label: "D1台词精修与盲读", phase: "L4·D1" },
@@ -110,6 +110,24 @@ export function isUpstreamReadOnlyPath(relativePath: string): boolean {
     return /^0[1-7](?:[A-Z])?(?:-|\/|$)/.test(normalized);
 }
 
+function resetForRevalidation(project: DramaProjectState, target: GateId, now: string) {
+    project.lastValidation = undefined;
+    project.d3SpendAuthorized = false;
+    if (target !== "G8") {
+        project.upstreamReadOnly = false;
+        project.d3Enabled = false;
+    }
+    for (const id of GATE_ORDER.slice(GATE_ORDER.indexOf(target))) {
+        const gate = project.gates[id];
+        if (gate.status === "SKIPPED") continue;
+        gate.status = id === target ? "RECYCLE" : "LOCKED";
+        gate.executed = false;
+        gate.validationPassed = undefined;
+        gate.updatedAt = now;
+    }
+    project.activeGate = target;
+}
+
 export function applyGateTransition(
     project: DramaProjectState,
     gateId: GateId,
@@ -120,6 +138,9 @@ export function applyGateTransition(
         throw new DramaGateError("INVALID_GATE", `未知门禁节点: ${gateId}`, 400);
     }
 
+    if ([input.note, input.category, input.approver, input.targetGate].some((value) => value !== undefined && typeof value !== "string")) {
+        throw new DramaGateError("INVALID_TRANSITION", "门禁说明、分类、审批人和目标必须为文本", 400);
+    }
     const next: DramaProjectState = structuredClone(project);
     const current = next.gates[gateId];
 
@@ -144,10 +165,15 @@ export function applyGateTransition(
         if (!input.approver?.trim() || !input.note?.trim()) {
             throw new DramaGateError("APPROVAL_REQUIRED", "解除 ESCALATED 冻结必须填写审批人与解冻说明", 400);
         }
-        current.status = "IN_PROGRESS";
-        current.note = `[人工解冻:${input.approver.trim()}] ${input.note.trim()}`;
-        current.updatedAt = now;
-        next.activeGate = gateId;
+        const ticket = next.recycleTickets[0];
+        if (!ticket || ticket.fromGate !== gateId || ticket.status === "REVALIDATED") {
+            throw new DramaGateError("MISSING_TICKET", "缺少对应的冻结问题单", 409);
+        }
+        ticket.approval = { approver: input.approver.trim(), note: input.note.trim(), approvedAt: now };
+        ticket.status = "OPEN";
+        resetForRevalidation(next, ticket.targetGate, now);
+        next.gates[ticket.targetGate].status = "IN_PROGRESS";
+        next.gates[ticket.targetGate].note = `[人工解冻:${input.approver.trim()}] ${input.note.trim()}`;
         next.updatedAt = now;
         return next;
     }
@@ -163,6 +189,9 @@ export function applyGateTransition(
     }
 
     if (input.action === "start") {
+        if (current.status === "GO") {
+            throw new DramaGateError("GATE_ALREADY_PASSED", "已放行的门禁请通过返工重新开启", 409);
+        }
         if (gateId === "G8") {
             next.d3Enabled = true;
             next.upstreamReadOnly = true;
@@ -192,6 +221,12 @@ export function applyGateTransition(
             );
         }
         current.status = "GO";
+        for (const ticket of next.recycleTickets) {
+            if (ticket.fromGate === gateId && ticket.status === "OPEN") {
+                ticket.status = "REVALIDATED";
+                ticket.revalidatedAt = now;
+            }
+        }
         if (input.note?.trim()) current.note = input.note.trim();
         current.updatedAt = now;
 
@@ -213,7 +248,9 @@ export function applyGateTransition(
     }
 
     if (input.action === "recycle") {
-        next.d3SpendAuthorized = false;
+        if (current.status === "LOCKED") {
+            throw new DramaGateError("GATE_LOCKED", "尚未启动的门禁不能发起返工", 409);
+        }
         const target = input.targetGate ?? gateId;
         if (!GATE_ORDER.includes(target)) {
             throw new DramaGateError("INVALID_TARGET_GATE", `无效的退回目标门禁: ${target}`, 400);
@@ -232,6 +269,7 @@ export function applyGateTransition(
         current.recycleCount += 1;
         next.totalRecycleCount += 1;
         next.recycleTickets.unshift({
+            status: "OPEN",
             id: `RCY-${String(next.recycleTickets.length + 1).padStart(3, "0")}`,
             fromGate: gateId,
             targetGate: target,
@@ -244,35 +282,13 @@ export function applyGateTransition(
             current.recycleCount >= MAX_SINGLE_GATE_RECYCLES ||
             next.totalRecycleCount >= MAX_TOTAL_RECYCLES;
 
+        resetForRevalidation(next, target, now);
+        next.gates[target].note = `[来自 ${gateId} 退回] ${reason}`;
         if (shouldEscalate) {
             current.status = "ESCALATED";
             current.note = `触发双轨升级冻结（单门 ${current.recycleCount}/${MAX_SINGLE_GATE_RECYCLES}，全局 ${next.totalRecycleCount}/${MAX_TOTAL_RECYCLES}）：${reason}`;
-            current.updatedAt = now;
             next.activeGate = gateId;
-            next.updatedAt = now;
-            return next;
         }
-
-        // Re-lock downstream gates strictly after targetGate (prohibit skipping re-verification)
-        const targetIndex = GATE_ORDER.indexOf(target);
-        for (let i = targetIndex + 1; i < GATE_ORDER.length; i += 1) {
-            const downstreamId = GATE_ORDER[i];
-            if (next.gates[downstreamId].status === "SKIPPED") continue;
-            next.gates[downstreamId].status = "LOCKED";
-            next.gates[downstreamId].executed = false;
-            next.gates[downstreamId].validationPassed = undefined;
-            next.gates[downstreamId].updatedAt = now;
-        }
-
-        next.gates[target].status = "RECYCLE";
-        next.gates[target].executed = false;
-        next.gates[target].validationPassed = undefined;
-        next.gates[target].note = `[来自 ${gateId} 退回] ${reason}`;
-        next.gates[target].updatedAt = now;
-        if (target !== "G8") {
-            next.upstreamReadOnly = false;
-        }
-        next.activeGate = target;
         next.updatedAt = now;
         return next;
     }

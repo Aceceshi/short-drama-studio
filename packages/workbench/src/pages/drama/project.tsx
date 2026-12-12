@@ -76,19 +76,19 @@ const GATE_STEP_CONFIG: Record<
         primaryFiles: ["02-方向卡与两版大纲.md"],
     },
     G3: {
-        button: "AI 生成 1-10 集故事卡",
-        desc: "按 Canon 设定拆解第 01-10 集逐集钩子与冲突",
+        button: "AI 生成分集故事卡",
+        desc: "按设定和目标集数拆解每一集的钩子与冲突",
         needsModel: true,
-        primaryFiles: ["03-故事卡/第01-10集故事卡.md"],
+        primaryFiles: ["03-故事卡/分集故事卡.md"],
     },
     G4: {
-        button: "AI 撰写第 1-3 集正文并校验",
-        desc: "按 v2.2 工业格式成稿并自动运行 check_g4_v22.py，通过后方可放行",
+        button: "续写下一批或复验全稿",
+        desc: "每次续写 3–5 集，写完后逐批校验。已有全稿时仅复验。",
         needsModel: true,
         validationKind: "g4",
         validationLabel: "重新运行 G4 正文与旧名防泄露校验",
         supportsAutofix: true,
-        primaryFiles: ["04-剧本正文/第001-003集.md"],
+        primaryFiles: ["04-剧本正文/剧本正文.md"],
     },
     G5: {
         button: "AI 执行四视角防和稀泥会诊",
@@ -103,7 +103,7 @@ const GATE_STEP_CONFIG: Record<
         validationKind: "g4",
         validationLabel: "重新运行 G4 复检校验",
         supportsAutofix: true,
-        primaryFiles: ["04-剧本正文/第001-003集.md"],
+        primaryFiles: ["04-剧本正文/剧本正文.md"],
     },
     G7: {
         button: "一键打包 07-交付包五件套并校验",
@@ -231,6 +231,7 @@ export default function DramaProjectPage() {
     const [project, setProject] = useState<DramaProjectState | null>(null);
     const [files, setFiles] = useState<DramaProjectFileItem[]>([]);
     const [selectedGate, setSelectedGate] = useState<GateId>("G1");
+    const [episodeCount, setEpisodeCount] = useState("10");
     const [selectedFile, setSelectedFile] = useState<string>("");
     const [editorContent, setEditorContent] = useState("");
     const [fileReadOnly, setFileReadOnly] = useState(false);
@@ -341,6 +342,20 @@ export default function DramaProjectPage() {
         try {
             await writeDramaFile(projectId, selectedFile, editorContent);
             setDirty(false);
+            if (selectedFile === "06-Canon圣经与伏笔台账.md") {
+                try {
+                    const [saved, refreshed] = await Promise.all([
+                        readDramaFile(projectId, selectedFile),
+                        getDramaProject(projectId),
+                    ]);
+                    setEditorContent((current) => current === editorContent ? saved.file.content : current);
+                    setProject(refreshed.project);
+                    setFiles(refreshed.files);
+                } catch {
+                    setMessage({ type: "err", text: "Canon 已保存，版本信息刷新失败，请重新打开项目。" });
+                    return;
+                }
+            }
             setMessage({ type: "ok", text: `已保存 ${selectedFile}` });
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "保存失败" });
@@ -397,6 +412,7 @@ export default function DramaProjectPage() {
         setMessage(null);
         try {
             const res = await runDramaGateStep(project.id, selectedGate, {
+                episodeCount: selectedGate === "G3" ? Number(episodeCount) : undefined,
                 model: selectedModel
                     ? { groupId: selectedModel.groupId, model: selectedModel.model, scriptId: selectedModel.scriptId }
                     : undefined,
@@ -450,7 +466,7 @@ export default function DramaProjectPage() {
         try {
             const targetPath =
                 kind === "g4"
-                    ? "04-剧本正文/第001-003集.md"
+                    ? "04-剧本正文/剧本正文.md"
                     : kind === "delivery"
                       ? "07-交付包"
                       : "08-AI制作衔接";
@@ -479,7 +495,7 @@ export default function DramaProjectPage() {
         try {
             const res = await transitionDramaGate(project.id, selectedGate, {
                 action,
-                note: action === "recycle" || action === "unfreeze" ? recycleReason.trim() || "人工审批处理" : undefined,
+                note: action === "recycle" || action === "unfreeze" ? recycleReason.trim() : undefined,
                 targetGate: action === "recycle" ? recycleTarget : undefined,
                 approver: action === "unfreeze" ? unfreezeApprover : undefined,
             });
@@ -974,6 +990,18 @@ export default function DramaProjectPage() {
                                 </p>
                             )}
 
+                            {selectedGate === "G3" && activeGateRecord.status !== "LOCKED" && (
+                                <label className="mt-3 flex items-center gap-2 text-xs">
+                                    目标集数（至少 3 集）
+                                    <input
+                                        type="number"
+                                        min={3}
+                                        value={episodeCount}
+                                        onChange={(event) => setEpisodeCount(event.target.value)}
+                                        className="w-20 rounded border border-border bg-background px-2 py-1"
+                                    />
+                                </label>
+                            )}
                             {/* 仅在需要模型的步骤展示文本模型选择器 */}
                             {(stepConfig.needsModel || selectedGate === "G8") && (
                                 <div className="mt-3">
@@ -1095,7 +1123,7 @@ export default function DramaProjectPage() {
                                     />
                                     <button
                                         type="button"
-                                        disabled={busyGate}
+                                        disabled={busyGate || !recycleReason.trim() || !unfreezeApprover.trim()}
                                         onClick={() => void handleGateAction("unfreeze")}
                                         className="inline-flex items-center justify-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
                                     >
@@ -1235,6 +1263,21 @@ export default function DramaProjectPage() {
                                 </>
                             )}
                         </section>
+                    )}
+
+                    {project.recycleTickets.length > 0 && (
+                        <details className="rounded-lg border border-border bg-card p-3 text-xs">
+                            <summary className="cursor-pointer">
+                                返工问题单 · {project.recycleTickets.filter((ticket) => ticket.status === "OPEN").length} 项待复验
+                            </summary>
+                            {project.recycleTickets.map((ticket) => (
+                                <div key={ticket.id} className="mt-2 break-words border-t border-border pt-2">
+                                    <p>{ticket.id} · {ticket.fromGate} → {ticket.targetGate} · {ticket.status === "OPEN" ? `待 ${ticket.fromGate} 复验` : ticket.status === "REVALIDATED" ? "已复验" : "历史记录"}</p>
+                                    <p>{ticket.reason}</p>
+                                    {ticket.approval && <p>解冻审批 · {ticket.approval.approver} · {ticket.approval.note}</p>}
+                                </div>
+                            ))}
+                        </details>
                     )}
 
                     {/* 仅当当前步骤需要校验且已有对应报告时展示结构化可读结果 */}

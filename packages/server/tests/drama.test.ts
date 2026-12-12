@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { applyGateTransition, DramaGateError } from "../src/drama/gates.js";
 import { DramaWorkspaceStore } from "../src/drama/workspace.js";
-import { runDramaValidation } from "../src/drama/validator.js";
+import { runDramaValidation, writingBatchSize, writingEpisodes } from "../src/drama/validator.js";
+import { CANON_FILE, checkCanonContinuity, syncNames } from "../src/drama/canon.js";
 
 test("drama gates enforce predecessor lock, recycle freeze, and D3 upstream read-only lock", async () => {
     const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "drama-m1-test-"));
@@ -82,7 +83,7 @@ test("drama gates enforce predecessor lock, recycle freeze, and D3 upstream read
 
         // Writing upstream 04 file must be rejected with 403 UPSTREAM_READ_ONLY
         await assert.rejects(
-            () => store.writeProjectFile(project.id, "04-剧本正文/第001-003集.md", "illegal edit"),
+            () => store.writeProjectFile(project.id, "04-剧本正文/剧本正文.md", "illegal edit"),
             (err: unknown) => err instanceof DramaGateError && err.code === "UPSTREAM_READ_ONLY" && err.status === 403,
         );
 
@@ -93,12 +94,240 @@ test("drama gates enforce predecessor lock, recycle freeze, and D3 upstream read
         // Real Python validator invocation (check_g4_v22.py)
         const val = await runDramaValidation(store.getProjectDir(project.id), {
             kind: "g4",
-            targetPath: "04-剧本正文/第001-003集.md",
+            targetPath: "04-剧本正文/剧本正文.md",
             tier: "1min",
         });
         assert.equal(val.command, "python check_g4_v22.py");
         assert.ok(typeof val.exitCode === "number");
         assert.ok(val.report !== null);
+    } finally {
+        await rm(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test("Stage 2 writing: batch sizing, ordered episode parsing, legacy fallback and cross-batch validation", async () => {
+    assert.deepEqual(
+        [3, 4, 5, 6, 7, 8, 9, 10].map((n) => writingBatchSize(n)),
+        [3, 4, 5, 3, 4, 5, 5, 5],
+    );
+
+    const ordered = "# 第 1 集\n内容A\n# 第 2 集\n内容B\n# 第 3 集\n内容C\n";
+    assert.equal(writingEpisodes(ordered).length, 3);
+    assert.equal(writingEpisodes("# 第 4 集\n内容\n# 第 5 集\n内容\n# 第 6 集\n内容\n", 4).length, 3);
+    // Out-of-order or duplicate episode headings throw EPISODE_ORDER (422)
+    assert.throws(
+        () => writingEpisodes("# 第 1 集\nA\n# 第 3 集\nC\n"),
+        (err: unknown) => err instanceof DramaGateError && err.code === "EPISODE_ORDER" && err.status === 422,
+    );
+    assert.throws(
+        () => writingEpisodes("# 第 1 集\nA\n# 第 1 集\nB\n"),
+        (err: unknown) => err instanceof DramaGateError && err.code === "EPISODE_ORDER" && err.status === 422,
+    );
+
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "drama-s2-writing-"));
+    try {
+        const store = new DramaWorkspaceStore(tmpRoot);
+        const project = await store.createProject({
+            name: "分批校验测试剧",
+            sourceMode: "original",
+            tier: "1min",
+            genre: "悬疑",
+            logline: "六集跨批校验。",
+        });
+        const projectDir = store.getProjectDir(project.id);
+
+        // Remove new story-card file and place legacy file to verify fallback episode count check
+        await rm(path.join(projectDir, "03-故事卡/分集故事卡.md"));
+        await writeFile(
+            path.join(projectDir, "03-故事卡/第01-10集故事卡.md"),
+            Array.from({ length: 7 }, (_, i) => `# 第 ${i + 1} 集\n卡点\n`).join("\n"),
+            "utf8",
+        );
+
+        const sixEpisodes = Array.from({ length: 6 }, (_, i) =>
+            `# 第 ${i + 1} 集\n${i + 1}-1 日 内 客厅\n人物：林晚、沈砚\n△林晚推门。\n林晚：开始。\n`,
+        ).join("\n");
+        await store.writeProjectFile(project.id, "04-剧本正文/剧本正文.md", sixEpisodes);
+
+        const val = await runDramaValidation(projectDir, {
+            kind: "g4",
+            targetPath: "04-剧本正文/剧本正文.md",
+            tier: "1min",
+        });
+        assert.equal(val.passed, false);
+        const report = val.report as { batches?: unknown[]; blocks?: Array<{ rule?: string }> };
+        assert.equal(report.batches?.length, 2);
+        assert.ok(report.blocks?.some((item) => item.rule === "EPISODE_COUNT"));
+    } finally {
+        await rm(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test("Stage 2 gates: recycle ticket lifecycle, cross-stage escalation and unfreeze target", async () => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "drama-s2-gates-"));
+    try {
+        const store = new DramaWorkspaceStore(tmpRoot);
+        let project = await store.createProject({
+            name: "门禁工单测试剧",
+            sourceMode: "original",
+            tier: "1min",
+            genre: "都市",
+            logline: "测试返工工单闭环。",
+        });
+
+        // Locked gate with unmet predecessor is rejected by PREDECESSOR_LOCKED
+        assert.throws(
+            () => applyGateTransition(project, "G2", { action: "recycle", targetGate: "G2", note: "非法" }),
+            (err: unknown) => err instanceof DramaGateError && err.code === "PREDECESSOR_LOCKED",
+        );
+
+        // Advance G1..G4 to GO so G5 is IN_PROGRESS
+        for (const gate of ["G1", "G2", "G3", "G4"] as const) {
+            project.gates[gate].executed = true;
+            if (gate === "G4") project.gates[gate].validationPassed = true;
+            project = applyGateTransition(project, gate, { action: "go" });
+        }
+        assert.equal(project.activeGate, "G5");
+
+        // Approved gate cannot be restarted directly via start
+        assert.throws(
+            () => applyGateTransition(project, "G4", { action: "start" }),
+            (err: unknown) => err instanceof DramaGateError && err.code === "GATE_ALREADY_PASSED",
+        );
+
+        // Recycle without reason must be rejected
+        assert.throws(
+            () => applyGateTransition(project, "G5", { action: "recycle", targetGate: "G4", note: "   " }),
+            (err: unknown) => err instanceof DramaGateError && err.code === "RECYCLE_REASON_REQUIRED",
+        );
+
+        // Cross-stage recycle G5 -> G4 opens ticket and clears G4/G5 credit
+        project = applyGateTransition(project, "G5", { action: "recycle", targetGate: "G4", note: "第1次跨阶段退回" });
+        assert.equal(project.activeGate, "G4");
+        assert.equal(project.gates.G4.status, "RECYCLE");
+        assert.equal(project.gates.G4.executed, false);
+        assert.equal(project.gates.G4.validationPassed, undefined);
+        assert.equal(project.gates.G5.status, "LOCKED");
+        assert.equal(project.recycleTickets[0]?.status, "OPEN");
+        assert.equal(project.recycleTickets[0]?.revalidatedAt, undefined);
+
+        // Re-pass G4 and G5 -> ticket becomes REVALIDATED
+        project.gates.G4.executed = true;
+        project.gates.G4.validationPassed = true;
+        project = applyGateTransition(project, "G4", { action: "go" });
+        project.gates.G5.executed = true;
+        project = applyGateTransition(project, "G5", { action: "go" });
+        assert.equal(project.recycleTickets[0]?.status, "REVALIDATED");
+        assert.ok(project.recycleTickets[0]?.revalidatedAt);
+
+        // Trigger escalation on G5 -> G4 (2 more recycles reach recycleCount 3)
+        project = applyGateTransition(project, "G5", { action: "recycle", targetGate: "G4", note: "第2次退回" });
+        project.gates.G4.executed = true;
+        project.gates.G4.validationPassed = true;
+        project = applyGateTransition(project, "G4", { action: "go" });
+        project = applyGateTransition(project, "G5", { action: "recycle", targetGate: "G4", note: "第3次退回触发冻结" });
+        assert.equal(project.gates.G5.status, "ESCALATED");
+
+        // Unfreeze requires both approver and note, and resumes at ticket.targetGate (G4)
+        assert.throws(
+            () => applyGateTransition(project, "G5", { action: "unfreeze", approver: "制片人", note: "" }),
+            (err: unknown) => err instanceof DramaGateError && err.code === "APPROVAL_REQUIRED",
+        );
+        project = applyGateTransition(project, "G5", { action: "unfreeze", approver: "总制片", note: "人工核准返修" });
+        assert.equal(project.activeGate, "G4");
+        assert.equal(project.gates.G4.status, "IN_PROGRESS");
+        assert.equal(project.recycleTickets[0]?.approval?.approver, "总制片");
+        assert.equal(project.recycleTickets[0]?.status, "OPEN");
+    } finally {
+        await rm(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test("Stage 2 canon: versioning, snapshot, edit guard, name sync and ledger continuity", async () => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "drama-s2-canon-"));
+    try {
+        const store = new DramaWorkspaceStore(tmpRoot);
+        let project = await store.createProject({
+            name: "正典治理测试剧",
+            sourceMode: "novel",
+            tier: "1min",
+            genre: "古装",
+            logline: "测试正典版本与伏笔台账。",
+        });
+        const projectDir = store.getProjectDir(project.id);
+        const initial = (await store.readProjectFile(project.id, CANON_FILE)).content;
+        assert.equal(project.canonVersion, "v1.0");
+
+        // Saving unchanged prose does not bump version or write snapshot
+        await store.writeProjectFile(project.id, CANON_FILE, initial);
+        project = await store.getProject(project.id);
+        assert.equal(project.canonVersion, "v1.0");
+
+        // Valid G1A name sync preserves unrelated prose and bumps minor version
+        const withNote = `${initial}\n## 手动备注\n\n保留这段人工设定。\n`;
+        const synced = syncNames(
+            withNote,
+            "| 原著姓名 | 禁用旧称谓 | 剧本新名 | 角色定位 |\n| --- | --- | --- | --- |\n| 萧炎 | 炎儿 | 沈砚 | 男主 |",
+        );
+        assert.ok(synced.includes("保留这段人工设定。"));
+        await store.writeProjectFile(project.id, CANON_FILE, synced, "G1A");
+        project = await store.getProject(project.id);
+        assert.equal(project.canonVersion, "v1.1");
+        const snapshots = await readdir(path.join(projectDir, ".canon"));
+        assert.equal(snapshots.length, 1);
+
+        // Conflicting names are rejected
+        assert.throws(
+            () => syncNames(
+                initial,
+                "| 原著姓名 | 禁用旧称谓 | 剧本新名 | 角色定位 |\n| --- | --- | --- | --- |\n| 萧炎 | 沈砚 | 沈砚 | 男主 |",
+            ),
+            (err: unknown) => err instanceof DramaGateError && err.code === "CONFLICTING_NAMES",
+        );
+
+        // Once G4 passes, editing Canon outside G6/G4 review is blocked
+        project.gates.G4.status = "GO";
+        project.activeGate = "G5";
+        project.gates.G5.status = "IN_PROGRESS";
+        await store.saveProject(project);
+        await assert.rejects(
+            () => store.writeProjectFile(project.id, CANON_FILE, `${synced}\n新增一行\n`),
+            (err: unknown) => err instanceof DramaGateError && err.code === "CANON_REVIEW_REQUIRED" && err.status === 409,
+        );
+
+        // Ledger continuity checks: deadline inclusive, partial disclosure, recovery, abandonment, overdue
+        const baseValidation = {
+            id: "val-test",
+            kind: "g4" as const,
+            targetPath: "04-剧本正文/剧本正文.md",
+            command: "python check_g4_v22.py",
+            exitCode: 0,
+            passed: true,
+            ranAt: new Date().toISOString(),
+            report: { verdict: "PASS", blocks: [{ rule: "PY-EXISTING", detail: "keep" }] },
+            stdout: "",
+            stderr: "",
+        };
+        const canonWithLedger = `${initial.trimEnd()}
+| F01 | 1-1 | 玉佩秘密 | 2-3 | 3 | | | 部分揭示 | B1 |
+| F02 | 1-2 | 密信 | 2-3 | 3 | | 3-1 | 已回收 | B1 |
+| F03 | 1-2 | 暗桩 | 2-3 | 3 | | 5-1 | 已回收 | B1 |
+| F04 | 1-2 | 废线 | 2-3 | 3 | 无 | 无 | 已废弃 | B1 |
+| F05 | 1-1 | 逾期线索 | 1-2 | 2 | | | 窗口内/临近到期 | B1 |
+`;
+        const script3 = "# 第 1 集\nA\n# 第 2 集\nB\n# 第 3 集\nC\n";
+        const checked = checkCanonContinuity(canonWithLedger, script3, baseValidation);
+        assert.equal(checked.passed, false);
+        const blocks = (checked.report as { blocks: Array<{ rule: string; target?: string }> }).blocks;
+        // Preserves existing Python diagnostic
+        assert.ok(blocks.some((item) => item.rule === "PY-EXISTING"));
+        // F01 (deadline 3 inclusive, partial disclosure) and F02 (recovered at 3-1 <= 3) pass
+        assert.equal(blocks.some((item) => item.target === "F01"), false);
+        assert.equal(blocks.some((item) => item.target === "F02"), false);
+        // F03 (recovered at 5-1 > 3), F04 (unsupported abandonment), F05 (overdue at ep 3 > due 2) block
+        assert.ok(blocks.some((item) => item.target === "F03"));
+        assert.ok(blocks.some((item) => item.target === "F04"));
+        assert.ok(blocks.some((item) => item.target === "F05"));
     } finally {
         await rm(tmpRoot, { recursive: true, force: true });
     }

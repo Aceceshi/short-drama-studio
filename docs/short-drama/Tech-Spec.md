@@ -19,3 +19,28 @@ The CLI mounts the shared drama pages. Express serves /api/drama and persists lo
 - POST /api/drama/projects/:id/d3/canvas accepts a string canvasId and returns ok and project. Bind one active canvas per project. Repeat bindings are idempotent. Reject conflicts and block unlinked legacy D3 tasks until reopened from the studio.
 
 Manual draft promotion and independent canvas storage remain separate concerns.
+
+## Stage 2 integration
+
+### Writing
+
+- POST /api/drama/projects/:id/gates/G3/run accepts an optional numeric episodeCount. The default remains ten cards. Require a safe integer of at least three because the v2.2 validator requires three to five episodes per ordinary batch. Require one ordered heading per episode before replacing the story cards.
+- G4/run appends one batch per request. Use up to five episodes, leaving at least three for the last batch. Resume from the saved script prefix. Reject gaps, duplicates and malformed responses before writing. A complete script is rechecked without regenerating it.
+- Store cards in 03-故事卡/分集故事卡.md and the combined script in 04-剧本正文/剧本正文.md. Read the older fixed-range files when the corresponding new file is absent. Keep partial G4 execution uncredited. Validate all complete batches separately against the same Canon and combine the diagnostic lists for the workbench.
+- Verify invalid counts, ordered headings, restart after an interrupted response, preservation of a manually edited prefix, and cross-batch validation with isolated files and simulated model output.
+
+### Gates
+
+- POST /api/drama/projects/:id/gates/:gate/transition requires an explicit reason for recycle and both a reviewer and a note for unfreeze. Approved gates reopen through recycle. A locked gate cannot initiate a return.
+- Each return opens a ticket. Clear the target and downstream execution and validation credit, including when escalation freezes the project. On approval resume at the ticket target and preserve the review. Set revalidatedAt only after the source gate passes again. Existing tickets without a lifecycle remain historical.
+- During escalation reject generation and repair. Require the active stage for repairs. G4 execution credit represents the final batch only. Verify same-stage and cross-stage escalation, incomplete batch rejection, sequential revalidation and the manual G8 start.
+
+The writing workflow owns configurable episode counts and batches. Canon owns the project facts and character naming. Gate decisions consume the current writing and Canon state, so unfinished batches and unresolved issues cannot pass. Preserve existing project files during the transition. Verify each boundary in isolated projects before publishing the branch.
+
+### Canon
+
+- The sole editable source is 06-Canon圣经与伏笔台账.md. Start at v1.0. Project summaries mirror its version. Advance the minor version on a changed Canon save, retain the previous source in a hidden snapshot and preserve unrelated prose on G1A reruns.
+- A changed Canon invalidates the active G4 or G6 continuity result. Once G4 has passed, editing requires an active G6 review or an explicit recycle to a writing stage. Reload the authoritative version after saving in the editor.
+- Import only the four-column G1A rename table. Reject missing, ambiguous or conflicting names before writing. G2 takes current names from Canon. G4 continues to use BLK-10 for old names and aliases.
+- The ledger records the planting, recovery window, deadline, extension approval, resolution evidence, status and affected batches. At G4 check the last episode in scope. Deadlines are inclusive. Partial disclosure remains open. Report malformed entries, overdue entries and unsupported closures as blocking issues without losing Python diagnostics.
+- Verify in disposable projects with unchanged and changed saves, conflicting mappings, alias leaks, deadline boundaries, partial disclosure, recovery and abandonment. Snapshot expiry across old episode edits remains separate.

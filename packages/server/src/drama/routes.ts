@@ -104,12 +104,24 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
         }),
     );
 
+    async function checkGateWork(id: string, gate: GateId, repair: boolean) {
+        const project = await store.getProject(id);
+        if (GATE_ORDER.some((key) => project.gates[key].status === "ESCALATED")) {
+            throw new DramaGateError("PROJECT_ESCALATED", "请先由人工审批解冻后再执行", 409);
+        }
+        if (repair && (project.activeGate !== gate || !["IN_PROGRESS", "RECYCLE"].includes(project.gates[gate].status))) {
+            throw new DramaGateError("GATE_NOT_ACTIVE", "只能返修当前施工中的门禁", 409);
+        }
+    }
+
     app.post(
         "/api/drama/projects/:id/gates/:gate/run",
         handleRoute(async (req, res) => {
             const id = String(req.params.id);
             const gateId = String(req.params.gate).toUpperCase() as GateId;
+            await checkGateWork(id, gateId, false);
             const result = await runGateStep(store, options?.storage, id, gateId, {
+                episodeCount: req.body?.episodeCount,
                 model: req.body?.model,
                 track: req.body?.track,
             });
@@ -123,6 +135,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
         handleRoute(async (req, res) => {
             const id = String(req.params.id);
             const gateId = String(req.params.gate).toUpperCase() as GateId;
+            await checkGateWork(id, gateId, true);
             const result = await autofixGateValidation(store, options?.storage, id, gateId, {
                 model: req.body?.model,
                 track: req.body?.track,
