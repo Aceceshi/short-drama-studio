@@ -114,7 +114,7 @@ export default function DramaStudioPage() {
                         </span>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">
-                        9 道质量门硬锁 · Markdown 单正本落盘 · 确定性校验脚本 · D3 双轨无限画布衔接
+                        {GATE_ORDER.length} 道质量门硬锁 · Markdown 单正本落盘 · 确定性校验脚本 · D3 双轨无限画布衔接
                         {workspaceRoot ? ` · 工作区：${workspaceRoot}` : ""}
                     </p>
                 </div>
@@ -180,13 +180,14 @@ export default function DramaStudioPage() {
                     <FolderOpen className="h-10 w-10 text-muted-foreground/60" />
                     <div className="mt-3 text-sm font-medium text-foreground">暂无短剧项目</div>
                     <p className="mt-1 text-xs text-muted-foreground">
-                        点击右上角「新建短剧项目」按 L1·P0 立项分流初始化标准目录与 9 道门禁状态机
+                        点击右上角「新建短剧项目」按 L1·P0 立项分流初始化标准目录与 {GATE_ORDER.length} 道门禁状态机
                     </p>
                 </div>
             ) : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
                     {projects.map((project) => {
-                        const goCount = GATE_ORDER.filter((g) => isGateCompleted(project.gates[g])).length;
+                        const required = GATE_ORDER.filter(g => project.gates[g].status !== "SKIPPED");
+                        const goCount = required.filter((g) => isGateCompleted(project.gates[g])).length;
                         const activeRecord = project.gates[project.activeGate];
                         const isFrozen = GATE_ORDER.some((g) => project.gates[g].status === "ESCALATED");
 
@@ -232,9 +233,9 @@ export default function DramaStudioPage() {
                                         <span className="font-medium text-foreground">
                                             当前：{project.activeGate} {activeRecord?.label}
                                         </span>
-                                        <span className="text-muted-foreground">{goCount}/9 Go</span>
+                                        <span className="text-muted-foreground">{goCount}/{required.length} Go</span>
                                     </div>
-                                    <div className="mt-2 grid grid-cols-9 gap-1">
+                                    <div className="mt-2 grid grid-cols-10 gap-1">
                                         {GATE_ORDER.map((g) => (
                                             <div
                                                 key={g}

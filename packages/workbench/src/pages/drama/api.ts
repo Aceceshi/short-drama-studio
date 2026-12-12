@@ -27,6 +27,7 @@ function normalizeDramaProject(project: DramaProjectState): DramaProjectState {
             executed: Boolean(g8 && g8.status !== "LOCKED"),
             updatedAt: project.updatedAt,
         };
+        if (project.gates.G7B.status === "IN_PROGRESS") project.activeGate = "G7B";
     }
     return project;
 }

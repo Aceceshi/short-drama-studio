@@ -1,4 +1,5 @@
-import { firstPromptPath } from "@infinite-canvas/shared/drama";
+import { sha256 } from "@infinite-canvas/shared/utils/sha256";
+import { d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -358,7 +359,7 @@ export default function DramaProjectPage() {
         try {
             await writeDramaFile(projectId, selectedFile, editorContent);
             setDirty(false);
-            if (selectedFile === "06-Canon圣经与伏笔台账.md") {
+            if (selectedFile === "06-Canon圣经与伏笔台账.md" || selectedFile.startsWith("08-AI制作衔接/")) {
                 try {
                     const [saved, refreshed] = await Promise.all([
                         readDramaFile(projectId, selectedFile),
@@ -368,7 +369,7 @@ export default function DramaProjectPage() {
                     setProject(refreshed.project);
                     setFiles(refreshed.files);
                 } catch {
-                    setMessage({ type: "err", text: "Canon 已保存，版本信息刷新失败，请重新打开项目。" });
+                    setMessage({ type: "err", text: "文件已保存，状态刷新失败，请重新打开项目。" });
                     return;
                 }
             }
@@ -487,7 +488,7 @@ export default function DramaProjectPage() {
                     ? "04-剧本正文/剧本正文.md"
                     : kind === "delivery"
                       ? "07-交付包"
-                      : "08-AI制作衔接";
+                      : undefined;
             const res = await runDramaValidator(project.id, {
                 kind,
                 targetPath,
@@ -609,22 +610,17 @@ export default function DramaProjectPage() {
                     return numA - numB;
                 });
 
-            const loadedPacks: Array<{ packName: string; content: string }> = [];
+            const loadedPacks: Array<{ packName: string; content: string; digest: string }> = [];
             for (const pf of packFiles) {
                 const segments = pf.path.split("/");
-                const packName = segments[segments.length - 2] || `镜头1-${project.d3ShotDuration ?? 15}秒`;
-                try {
-                    const res = await readDramaFile(project.id, pf.path);
-                    loadedPacks.push({ packName, content: res.file.content.trim() });
-                } catch {
-                    // ignore unreadable file
-                }
+                const packName = segments[segments.length - 2];
+                const res = await readDramaFile(project.id, pf.path);
+                const content = res.file.content.trim();
+                if (!content) throw new Error(`${packName} 提示词为空，请重新校验。`);
+                loadedPacks.push({ packName, content, digest: await sha256(new TextEncoder().encode(content).buffer) });
             }
-            if (loadedPacks.length === 0) {
-                loadedPacks.push({
-                    packName: `镜头1-${project.d3ShotDuration ?? 15}秒`,
-                    content: `# ${project.name} D3 分镜提示词\n\n题材：${project.genre}\n梗概：${project.logline}`,
-                });
+            if (!loadedPacks.length) {
+                throw new Error("当前轨道没有完整可读的镜头包，请先运行 G8 并校验。");
             }
 
             const firstStyleMatch = loadedPacks[0].content.match(/#\s*02｜视觉风格\s*\n([\s\S]*?)(?=\n#\s*03|$)/);
@@ -743,6 +739,8 @@ export default function DramaProjectPage() {
                 const videoNodeId = `drama-d3-video-${index + 1}`;
                 const prevScript = existingById.get(scriptNodeId);
                 const prevVideo = existingById.get(videoNodeId);
+                const previous = existingById.get(promptNodeId)?.metadata;
+                const keepPrompt = previous?.dramaTrack === d3Track && previous.dramaSourceDigest === pack.digest;
 
                 // Column 2: Episode Script Source Node (one per episode, linked only to its storyboard prompts)
                 if (!createdScriptEpisodes.has(epNum)) {
@@ -779,7 +777,8 @@ export default function DramaProjectPage() {
                     height: ROW_H,
                     metadata: {
                         status: "success",
-                        content: pack.content,
+                        content: keepPrompt ? previous.content : pack.content,
+                        dramaSourceDigest: pack.digest,
                         dramaRole: "storyboard-prompt",
                         dramaEpisode: epNum,
                         dramaTrack: d3Track,
@@ -794,9 +793,10 @@ export default function DramaProjectPage() {
                     position: { x: COL_VIDEO_X, y },
                     width: prevVideo?.width ?? VIDEO_W,
                     height: prevVideo?.height ?? ROW_H,
-                    metadata: (prevVideo?.metadata as Record<string, unknown>) ?? {
+                    metadata: {
                         status: "idle",
                         prompt: `严格按连线的 D3 分镜提示词与角色、场景参考图生成 ${shotLabel}（${pack.packName}）的连贯视频。`,
+                        ...prevVideo?.metadata,
                         seconds: String(duration),
                     },
                 });
@@ -859,8 +859,10 @@ export default function DramaProjectPage() {
         await handleOpenD3Canvas();
     };
 
-    const showD3HeaderControls = project != null && (project.gates.G7.status === "GO" || selectedGate === "G8");
-    const activePlaceholderCount = files.filter((file) => file.isPlaceholder && /^08-AI制作衔接\/镜头\d+-/.test(file.path)).length;
+    const showD3HeaderControls = project?.d3Enabled && project.gates.G7B.status === "GO" && project.gates.G8.status !== "ESCALATED";
+    const trackRoot = d3TrackSubDir(d3Track);
+    const packRoot = files.some(file => file.path.startsWith(`${trackRoot}/镜头`)) ? trackRoot : "08-AI制作衔接";
+    const activePlaceholderCount = files.filter(file => file.isPlaceholder && file.path.startsWith(`${packRoot}/镜头`)).length;
     const showValidationReportForGate =
         project?.lastValidation != null &&
         stepConfig.validationKind != null &&
@@ -891,7 +893,7 @@ export default function DramaProjectPage() {
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden bg-background">
-            {/* 顶部项目头与 9 道门禁进度条 */}
+            {/* 顶部项目头与门禁进度条 */}
             <div className="flex flex-col gap-3 border-b border-border bg-card/60 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
@@ -951,7 +953,7 @@ export default function DramaProjectPage() {
                             </button>
                             <button
                                 type="button"
-                                disabled={openingCanvas}
+                                disabled={openingCanvas || !project.gates.G8.validationPassed}
                                 onClick={() => void handleOpenD3Canvas()}
                                 className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                             >
@@ -962,7 +964,7 @@ export default function DramaProjectPage() {
                     )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-9">
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-10">
                     {GATE_ORDER.map((gid) => {
                         const rec = project.gates[gid];
                         const completed = isGateCompleted(rec);
@@ -1169,7 +1171,8 @@ export default function DramaProjectPage() {
                                 <div className="mt-3 flex items-center gap-2 text-xs">
                                     <span className="text-muted-foreground">单分镜时长</span>
                                     <select
-                                        value={d3ShotDuration}
+                                        value={selectedGate === "G8" ? project.d3ShotDuration ?? d3ShotDuration : d3ShotDuration}
+                                        disabled={selectedGate === "G8" && Boolean(project.d3ShotDuration)}
                                         onChange={(e) => setD3ShotDuration(Number(e.target.value) === 30 ? 30 : 15)}
                                         className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
                                     >
@@ -1188,10 +1191,13 @@ export default function DramaProjectPage() {
                                             value={d3Track}
                                             onChange={(e) => {
                                                 const nextTrack = e.target.value as "J" | "S";
-                                                setD3Track(nextTrack);
                                                 void updateD3Track(project.id, nextTrack)
-                                                    .then((res) => setProject(res.project))
-                                                    .catch(() => {});
+                                                    .then((res) => {
+                                                        setD3Track(nextTrack);
+                                                        setProject(res.project);
+                                                        focusGateFile("G8", files, nextTrack);
+                                                    })
+                                                    .catch((error) => setMessage({ type: "err", text: error.message }));
                                             }}
                                             className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
                                         >
@@ -1288,7 +1294,7 @@ export default function DramaProjectPage() {
                                             <span>{runningGateStep ? `正在执行 ${selectedGate}...` : stepConfig.button}</span>
                                         </button>
 
-                                        {stepConfig.validationKind && activeGateRecord.executed && (
+                                        {stepConfig.validationKind && (activeGateRecord.executed || (selectedGate === "G8" && firstPromptPath(files, d3Track))) && (
                                             <div className="mt-2 flex flex-col gap-1.5">
                                                 <button
                                                     type="button"

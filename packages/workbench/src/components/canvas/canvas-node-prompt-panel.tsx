@@ -57,13 +57,16 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const [expanded, setExpanded] = useState(false);
     const [rebuildingStoryboards, setRebuildingStoryboards] = useState(false);
     const isEpisodeScriptNode = mode === "text" && (node.metadata?.dramaRole === "episode-script" || node.id.startsWith("drama-d3-script-"));
-    const downstreamPromptNodes = isEpisodeScriptNode
-        ? ctx.getConnections()
-            .filter((edge) => edge.fromNodeId === node.id)
-            .map((edge) => nodes.find((item) => item.id === edge.toNodeId))
-            .filter((item): item is ReadonlyCanvasNode => Boolean(item && item.type === "text"))
-            .sort((a, b) => a.position.y - b.position.y)
-        : [];
+    const singleShot = mode === "text" && node.metadata?.dramaRole === "storyboard-prompt";
+    const scriptNode = isEpisodeScriptNode ? node : singleShot ? connectedNodes.find(item =>
+        item.metadata?.dramaRole === "episode-script" && item.metadata.dramaEpisode === node.metadata?.dramaEpisode) : undefined;
+    const episodePrompts = scriptNode ? ctx.getConnections()
+        .filter(edge => edge.fromNodeId === scriptNode.id)
+        .map(edge => nodes.find(item => item.id === edge.toNodeId))
+        .filter((item): item is ReadonlyCanvasNode => Boolean(item?.type === "text" &&
+            item.metadata?.dramaRole === "storyboard-prompt" && item.metadata.dramaEpisode === scriptNode.metadata?.dramaEpisode))
+        .sort((a, b) => a.position.y - b.position.y) : [];
+    const downstreamPromptNodes = singleShot ? episodePrompts.filter(item => item.id === node.id) : episodePrompts;
     const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
     const onConfigChange = (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
         const current = ctx.getNode(nodeId);
@@ -102,8 +105,8 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     };
 
     const rebuildDownstreamStoryboards = async () => {
-        if (rebuildingStoryboards || downstreamPromptNodes.length === 0) return;
-        const scriptText = String(node.metadata?.content || "").trim();
+        if (!scriptNode || rebuildingStoryboards || downstreamPromptNodes.length === 0) return;
+        const scriptText = String(scriptNode.metadata?.content || "").trim();
         if (!scriptText) {
             toast.error("当前剧本原文节点为空，请先填写剧本内容。", workbenchMessageOptions.error);
             return;
@@ -111,11 +114,13 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         const track = node.metadata?.dramaTrack === "S" ? "S" : "J";
         const epNum = Number(node.metadata?.dramaEpisode) || 1;
         const packCount = downstreamPromptNodes.length;
-        const duration = node.metadata?.dramaShotDuration === 30 ||
+        const duration = scriptNode.metadata?.dramaShotDuration === 30 ||
             /视频时长：30秒|连续镜头指令（30秒）/.test(String(downstreamPromptNodes[0].metadata?.content)) ? 30 : 15;
         const extraInstruction = prompt.trim();
         const aiPrompt = [
-            `你是 AI 影视分镜导演。请将以下《第 ${epNum} 集》剧本拆分为 ${packCount} 个连续的 ${duration} 秒视频生成包（完整覆盖本集剧情）。`,
+            singleShot
+                ? `请为第 ${epNum} 集重推第 ${episodePrompts.findIndex(item => item.id === node.id) + 1} 镜，只输出 1 个连续的 ${duration} 秒视频生成包，保留本镜剧情范围。原镜头：${node.metadata?.content ?? ""}`
+                : `你是 AI 影视分镜导演。请将以下《第 ${epNum} 集》剧本拆分为 ${packCount} 个连续的 ${duration} 秒视频生成包（完整覆盖本集剧情）。`,
             `每个包拆分为 5 个 ${duration / 5} 秒镜头（shots 数组长度必须为 5）。`,
             extraInstruction ? `额外修改要求：${extraInstruction}` : "",
             "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
@@ -128,15 +133,19 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
 
         setRebuildingStoryboards(true);
         try {
-            const raw = await requestImageQuestion(config, [{ role: "user", content: aiPrompt }], () => {}, { signal: ctx.scope.signal });
+            const raw = await requestImageQuestion(config, [{ role: "user", content: aiPrompt }], () => {}, {
+                signal: ctx.scope.signal,
+                taskId: crypto.randomUUID(),
+                target: { page: "canvas", projectId: ctx.getSnapshot().projectId, nodeId: node.id },
+            });
             const parsed = parseStoryboardJson(raw);
-            if (!Array.isArray(parsed) || parsed.length < packCount) {
+            if (!Array.isArray(parsed) || parsed.length !== packCount) {
                 throw new Error(`分镜模型未返回完整的 ${packCount} 个镜头包，请重试`);
             }
             const ops = downstreamPromptNodes.map((targetNode, index) => {
                 const pack = parsed[index] as { visualStyle?: unknown; shots?: unknown[] };
                 const shots = Array.isArray(pack?.shots) ? pack.shots.map(extractStoryboardShot).filter(Boolean) : [];
-                if (shots.length < 5) {
+                if (shots.length !== 5) {
                     throw new Error(`第 ${index + 1} 个镜头包仅返回 ${shots.length} 条有效分镜（需 5 条），请重试`);
                 }
                 const content = formatStoryboardMarkdown(track, duration, String(pack?.visualStyle ?? ""), shots);
@@ -221,7 +230,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                             onClick={() => void rebuildDownstreamStoryboards()}
                         >
                             {rebuildingStoryboards ? <LoaderCircle className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                            <span className="text-xs font-medium">{rebuildingStoryboards ? "重推中..." : `重推分镜 (${downstreamPromptNodes.length})`}</span>
+                            <span className="text-xs font-medium">{rebuildingStoryboards ? "重推中..." : singleShot ? "重推本镜" : `重推分镜 (${downstreamPromptNodes.length})`}</span>
                         </Button>
                     ) : null}
                     <Button

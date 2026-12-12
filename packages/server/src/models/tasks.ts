@@ -99,7 +99,10 @@ export class ModelTasks {
             try {
                 await started;
                 if (request) {
-                    if (request.action === "image" || request.action === "video") {
+                    const target = record.snapshot.target;
+                    const storyboard = request.action === "text" && target?.page === "canvas" &&
+                        /^drama-d3-(script|prompt)-/.test(target.nodeId);
+                    if (request.action === "image" || request.action === "video" || storyboard) {
                         await checkCanvasSpend(this.storage, record.snapshot.target);
                     }
                     const result = await executeModel(this.storage, request, signal, onText, { taskId, onUpstream: (entry) => upstream.push(entry) });
