@@ -1,3 +1,4 @@
+import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
 import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -323,6 +324,11 @@ export class DramaWorkspaceStore {
         }
         await mkdir(path.dirname(fullPath), { recursive: true });
         await writeFile(fullPath, content, "utf8");
+        const rel = path.relative(projectDir, fullPath).split(path.sep).join("/");
+        if (rel.startsWith(d3TrackSubDir(project.d3Track ?? "J") + "/") || rel.startsWith("08-AI制作衔接/镜头")) {
+            project.gates.G8.validationPassed = undefined;
+            if (project.lastValidation?.kind === "d3") project.lastValidation = undefined;
+        }
         project.updatedAt = now;
         await this.saveProject(project);
         return { path: relativePath.replace(/\\/g, "/"), savedAt: now };

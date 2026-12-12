@@ -1,3 +1,4 @@
+import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { CanvasDocument } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -156,6 +157,16 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const gateId = String(req.params.gate).toUpperCase() as GateId;
             const current = await store.getProject(id);
             const updated = applyGateTransition(current, gateId, req.body ?? {});
+            if (gateId === "G8" && req.body?.action === "go") {
+                const validation = await runDramaValidation(store.getProjectDir(id), { kind: "d3", track: current.d3Track });
+                if (!validation.passed) {
+                    current.lastValidation = validation;
+                    current.gates.G8.validationPassed = false;
+                    await store.saveProject(current);
+                    throw new DramaGateError("GATE_REQUIREMENTS_UNMET", "当前轨道镜头包复检失败，请重新校验并修复", 409);
+                }
+                updated.lastValidation = validation;
+            }
             await store.saveProject(updated);
             const files = await store.listFiles(id);
             res.json({ ok: true, project: updated, files });
@@ -197,10 +208,11 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 kind: req.body?.kind,
                 targetPath: req.body?.targetPath,
                 tier: req.body?.tier ?? project.tier,
-                track: req.body?.track,
+                track: req.body?.track ?? project.d3Track,
                 maxShotDuration: req.body?.maxShotDuration,
             });
-            if (validation.kind === "d3" && validation.targetPath !== "08-AI制作衔接") {
+            if (validation.kind === "d3" && validation.targetPath !== "08-AI制作衔接" &&
+                validation.targetPath !== d3TrackSubDir(project.d3Track ?? "J")) {
                 res.json({ ok: true, validation, project });
                 return;
             }
@@ -216,6 +228,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 project.gates.G7.validationPassed = validation.passed;
             } else if (req.body?.kind === "d3") {
                 project.gates.G8.validationPassed = validation.passed;
+                if (validation.passed && ["IN_PROGRESS", "RECYCLE"].includes(project.gates.G8.status)) project.gates.G8.executed = true;
             }
             project.updatedAt = validation.executedAt;
             await store.saveProject(project);
@@ -382,10 +395,10 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             if (typeof authorized !== "boolean") {
                 throw new DramaGateError("INVALID_AUTHORIZATION", "消费授权必须为布尔值", 400);
             }
-            if (authorized && project.gates.G7.status !== "GO") {
+            if (authorized && (project.gates.G7B.status !== "GO" || !project.d3Enabled || ["LOCKED", "ESCALATED"].includes(project.gates.G8.status))) {
                 throw new DramaGateError(
-                    "G7_NOT_GO",
-                    "Gate G7 尚未放行，禁止开启 D3 消费授权开关",
+                    "D3_SPEND_LOCKED",
+                    "请先放行 G7B 并启动 G8，再开启消费授权",
                     409,
                 );
             }
@@ -404,6 +417,10 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 throw new DramaGateError("INVALID_TRACK", "轨道必须为 S 或 J", 400);
             }
             const project = await store.getProject(String(req.params.id));
+            if ((project.d3Track ?? "J") !== track) {
+                project.gates.G8.validationPassed = undefined;
+                if (project.lastValidation?.kind === "d3") project.lastValidation = undefined;
+            }
             project.d3Track = track;
             project.updatedAt = new Date().toISOString();
             await store.saveProject(project);

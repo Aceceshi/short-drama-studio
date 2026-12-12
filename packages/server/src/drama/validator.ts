@@ -1,5 +1,6 @@
+import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
 import { execFile } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { CANON_FILE, checkCanonContinuity } from "./canon.js";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +24,21 @@ export function writingEpisodes(text: string, first = 1): string[] {
         throw new DramaGateError("EPISODE_ORDER", `集号应从第 ${first} 集开始连续递增，请检查缺集、重复或乱序`, 422);
     }
     return headings.map((heading, index) => text.slice(heading.index, headings[index + 1]?.index));
+}
+
+export function parseStoryboardSections(content: string): Array<{ index: number; epNum: number; duration: 15 | 30; body: string }> {
+    const matches = [...content.matchAll(/(?:^|\n)##\s*分镜\s*(\d+)[（(]第\s*(\d+)\s*集\s*[·・]\s*(15|30)\s*秒[）)][^\n]*/g)];
+    if (matches.length === 0) return [];
+    return matches.map((m, i) => {
+        const start = (m.index ?? 0) + m[0].length;
+        const end = i + 1 < matches.length ? (matches[i + 1].index ?? content.length) : content.length;
+        return {
+            index: Number(m[1]),
+            epNum: Number(m[2]),
+            duration: Number(m[3]) === 30 ? 30 : 15,
+            body: content.slice(start, end).trim(),
+        };
+    });
 }
 
 export interface RunValidationOptions {
@@ -149,9 +165,13 @@ export async function runDramaValidation(
                 throw new DramaGateError("TARGET_NOT_FOUND", `D3 目标目录不存在: ${targetRel}`, 404);
             }
             const track = options.track === "S" ? "S" : "J";
-            const trackSubDir = track === "S" ? "08-AI制作衔接/轨道S-Seedance" : "08-AI制作衔接/轨道J-长包";
-            if (!options.targetPath?.trim() && (await fileExists(path.join(projectDir, trackSubDir)))) {
-                targetRel = trackSubDir;
+            if (targetRel === "08-AI制作衔接") {
+                const trackDir = d3TrackSubDir(track);
+                if (await fileExists(path.join(projectDir, trackDir))) {
+                    targetRel = trackDir;
+                } else if (await fileExists(path.join(projectDir, d3TrackSubDir(track === "S" ? "J" : "S")))) {
+                    throw new DramaGateError("TARGET_NOT_FOUND", `轨道 ${track} 尚未生成镜头包`, 404);
+                }
             }
             const resolvedTargetAbs = resolveSafeProjectPath(projectDir, targetRel);
             args = [
@@ -229,6 +249,19 @@ export async function runDramaValidation(
             stdout: result.stdout.trim(),
             stderr: result.stderr.trim(),
         };
+        if (options.kind === "d3" && validation.passed && targetRel === d3TrackSubDir(options.track ?? "J")) {
+            const board = path.join(projectDir, "08-AI制作衔接/文字分镜表.md");
+            if (await fileExists(board)) {
+                const sections = parseStoryboardSections(await readFile(board, "utf8"));
+                const packs = new Set((await readdir(path.join(projectDir, targetRel))).filter(name => /^镜头\d+-/.test(name)));
+                if (!sections.length || sections.length !== packs.size ||
+                    sections.some(({ index, duration, body }, i) => !body || index !== i + 1 || !packs.has(`镜头${index}-${duration}秒`))) {
+                    validation.passed = false;
+                    validation.exitCode = 2;
+                    validation.report = { verdict: "BLOCK", blocks: [{ rule: "D3_STORYBOARD", detail: "当前轨道镜头包与 G7B 文字分镜的数量、编号或时长不一致" }] };
+                }
+            }
+        }
         if (options.kind !== "g4") return validation;
         let cardsPath = path.join(projectDir, "03-故事卡/分集故事卡.md");
         if (!(await fileExists(cardsPath))) {

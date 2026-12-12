@@ -9,7 +9,7 @@ import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
 import { executeModel } from "../models/execute.js";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { DramaGateError } from "./gates.js";
-import { runDramaValidation, writingBatchSize, writingEpisodes } from "./validator.js";
+import { parseStoryboardSections, runDramaValidation, writingBatchSize, writingEpisodes } from "./validator.js";
 import type { DramaWorkspaceStore } from "./workspace.js";
 import type { DramaProjectState, GateId, ValidationRunSummary } from "./types.js";
 
@@ -257,21 +257,6 @@ function extractShotText(item: unknown): string {
         }
     }
     return "";
-}
-
-function parseStoryboardSections(content: string): Array<{ index: number; epNum: number; duration: 15 | 30; body: string }> {
-    const matches = [...content.matchAll(/(?:^|\n)##\s*分镜\s*(\d+)[（(]第\s*(\d+)\s*集\s*[·・]\s*(15|30)\s*秒[）)][^\n]*/g)];
-    if (matches.length === 0) return [];
-    return matches.map((m, i) => {
-        const start = (m.index ?? 0) + m[0].length;
-        const end = i + 1 < matches.length ? (matches[i + 1].index ?? content.length) : content.length;
-        return {
-            index: Number(m[1]),
-            epNum: Number(m[2]),
-            duration: Number(m[3]) === 30 ? 30 : 15,
-            body: content.slice(start, end).trim(),
-        };
-    });
 }
 
 function buildTrackSMarkdown(params: {

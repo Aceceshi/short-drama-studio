@@ -373,7 +373,7 @@ def _validate_track_s_dir(
     max_chars: int,
     max_images: int,
     min_dur: float,
-    max_dur: float,
+    max_dur: float | None,
     blocks: list[dict[str, Any]],
     warnings: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -434,8 +434,13 @@ def _validate_track_s_dir(
         m_dur = SEEDANCE_DUR_RE.search(text)
         heading = re.search(r"^## 连续镜头指令（(\d+)秒）", text, re.MULTILINE)
         pack = PACK_DIR_RE.match(mf.parent.name)
+        limit = max_dur if max_dur is not None else 15.0
         if pack and float(pack.group(2)) in (15, 30):
             duration = float(pack.group(2))
+            if max_dur is None:
+                limit = duration
+            if max_dur is not None and duration > max_dur:
+                _add_issue(blocks, "D3S-BLK-DUR", rel, "Directory duration exceeds the specified limit.")
             slots = re.findall(r"^(\d+\.\d+)[–-](\d+\.\d+)秒[：:]", text, re.MULTILINE)
             _check_studio_slots(duration, [(float(a), float(b)) for a, b in slots], rel, blocks)
             if any(float(m.group(1)) != duration for m in (heading, m_dur) if m):
@@ -444,12 +449,12 @@ def _validate_track_s_dir(
         dur_val: float | None = None
         if m_dur:
             dur_val = float(m_dur.group(1))
-            if dur_val < min_dur - 1e-6 or dur_val > max_dur + 1e-6:
+            if dur_val < min_dur - 1e-6 or dur_val > limit + 1e-6:
                 _add_issue(
                     blocks,
                     "D3S-BLK-DUR",
                     rel,
-                    f"Track S duration {dur_val}s out of allowed [{min_dur}, {max_dur}]s range.",
+                    f"Track S duration {dur_val}s out of allowed [{min_dur}, {limit}]s range.",
                 )
         else:
             _add_issue(
@@ -513,8 +518,7 @@ def validate_d3(
             )
     else:
         eff_chars = max_chars if max_chars is not None else 2000
-        eff_dur = max_duration if max_duration is not None else 30.0
-        packs = _validate_track_s_dir(target_dir, eff_chars, max_images, 4.0, eff_dur, blocks, warnings)
+        packs = _validate_track_s_dir(target_dir, eff_chars, max_images, 4.0, max_duration, blocks, warnings)
 
     verdict = "BLOCK" if blocks else ("WARNING" if warnings else "PASS")
     return {
@@ -560,7 +564,7 @@ def main() -> int:
     ap.add_argument("target_dir", type=pathlib.Path, help="Scene delivery dir or single lens package dir")
     ap.add_argument("--track", choices=["J", "S"], default="J", help="J=Jimeng/LibTV, S=Seedance 2.0")
     ap.add_argument("--max-chars", type=int, default=None, help="Override character limit (default J=15000, S=2000)")
-    ap.add_argument("--max-duration", type=float, default=None, help="Override pack duration limit (default J=30s, S=30s)")
+    ap.add_argument("--max-duration", type=float, default=None, help="Override pack duration limit (default J=30s, S=15s or 30s for structured 30s packs)")
     ap.add_argument("--max-shot-duration", type=float, default=None, help="Optional max duration per shot for Track J (e.g. 3.0)")
     ap.add_argument("--max-images", type=int, default=9, help="Max reference images for Track S (default 9)")
     ap.add_argument("--report-md", type=pathlib.Path, default=None)
