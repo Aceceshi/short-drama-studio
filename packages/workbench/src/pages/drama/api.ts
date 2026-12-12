@@ -7,12 +7,28 @@ export type ValidationKind = "g4" | "delivery" | "d3";
 export const GATE_ORDER: readonly GateId[] = ["G1", "G1A", "G2", "G3", "G4", "G5", "G6", "G7", "G7B", "G8"] as const;
 export const GATES_REQUIRING_VALIDATION: ReadonlySet<GateId> = new Set(["G4", "G6", "G7", "G8"]);
 
-export function isGateCompleted(rec: GateRecord): boolean {
-    if (rec.status !== "GO" || rec.executed !== true) return false;
+export function isGateCompleted(rec?: GateRecord): boolean {
+    if (!rec || rec.status !== "GO" || rec.executed !== true) return false;
     if (GATES_REQUIRING_VALIDATION.has(rec.id)) {
         return rec.validationPassed === true;
     }
     return true;
+}
+
+function normalizeDramaProject(project: DramaProjectState): DramaProjectState {
+    if (project?.gates && !project.gates.G7B) {
+        const g8 = project.gates.G8;
+        project.gates.G7B = {
+            id: "G7B",
+            label: "剧本文字分镜",
+            phase: "L4·D3-2",
+            status: g8 && g8.status !== "LOCKED" ? "GO" : project.gates.G7?.status === "GO" ? "IN_PROGRESS" : "LOCKED",
+            recycleCount: 0,
+            executed: Boolean(g8 && g8.status !== "LOCKED"),
+            updatedAt: project.updatedAt,
+        };
+    }
+    return project;
 }
 
 export const SOURCE_MODE_LABELS: Record<DramaSourceMode, string> = {
@@ -128,6 +144,12 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     if (!resp.ok || data?.ok === false) {
         const message = data?.error?.message ?? data?.error ?? `请求失败 (${resp.status})`;
         throw new Error(String(message));
+    }
+    if (data?.project?.gates) normalizeDramaProject(data.project as DramaProjectState);
+    if (Array.isArray(data?.projects)) {
+        for (const item of data.projects) {
+            if (item?.gates) normalizeDramaProject(item as DramaProjectState);
+        }
     }
     return data as T;
 }
