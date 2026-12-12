@@ -92,8 +92,6 @@ function purifyDeliveryText(text: string): string {
         [/\bGate\b/gi, "审核节点"],
         [/\bCanon\b/gi, "设定圣经"],
         [/\bRecycle\b/gi, "返工修订"],
-        [/\b(TODO|TBD)\b/gi, "已确认"],
-        [/待定|待填|待补/g, "已确认"],
         [/\bB0[1-9]\b/g, "批次"],
         [/\bP0A?\b/g, "立项阶段"],
         [/\bP[1-3]\b/g, "筹备阶段"],
@@ -518,7 +516,7 @@ export async function runGateStep(
             },
             {
                 name: "05-创作与合规说明.md",
-                content: `# ${project.name}：创作与合规说明\n\n- 剧本已完成全本自查与内部术语净化，符合网络微短剧正向价值观与备案审核要求。\n- 人物设定、场景调度与服化道均为竖屏实拍及数字制作优化。\n`,
+                content: `# ${project.name}：创作与合规说明\n\n- 题材类型：${project.genre}\n- 自动检查结果见交付自检清单。内容合规与备案要求需由制作方人工核实。\n`,
             },
         ];
 
