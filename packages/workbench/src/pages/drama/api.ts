@@ -59,6 +59,29 @@ export interface ValidationRunSummary {
     stderr: string;
 }
 
+export type DramaTrack = "S" | "J";
+
+export interface DramaMediaVersion {
+    version: string;
+    filePath: string;
+    isPlaceholder: boolean;
+    note?: string;
+    createdAt: string;
+}
+
+export interface DramaMediaAsset {
+    id: string;
+    name: string;
+    kind: "image" | "video" | "audio";
+    track: DramaTrack;
+    currentVersion: string;
+    filePath: string;
+    isPlaceholder: boolean;
+    canvasNodeId?: string;
+    versions: DramaMediaVersion[];
+    updatedAt: string;
+}
+
 export interface DramaProjectState {
     id: string;
     name: string;
@@ -71,7 +94,9 @@ export interface DramaProjectState {
     upstreamReadOnly: boolean;
     d3Enabled: boolean;
     d3SpendAuthorized: boolean;
+    d3Track?: DramaTrack;
     d3CanvasId?: string;
+    mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;
     gates: Record<GateId, GateRecord>;
     recycleTickets: RecycleTicket[];

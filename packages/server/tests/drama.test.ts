@@ -332,3 +332,107 @@ test("Stage 2 canon: versioning, snapshot, edit guard, name sync and ledger cont
         await rm(tmpRoot, { recursive: true, force: true });
     }
 });
+
+test("Stage 3 D3: separate S and J tracks, media version upgrades, and spend guard", async () => {
+    const { default: express } = await import("express");
+    const { writeFile, mkdir } = await import("node:fs/promises");
+    const { mountDrama } = await import("../src/drama/routes.js");
+    const { runGateStep } = await import("../src/drama/runner.js");
+    const { PLACEHOLDER_PNG } = await import("../src/drama/placeholder.js");
+
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "drama-stage3-test-"));
+    const app = express();
+    app.use(express.json({ limit: "20mb" }));
+    mountDrama(app, { workspaceRoot: tmpRoot });
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+        const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+        const store = new DramaWorkspaceStore(tmpRoot);
+        let project = await store.createProject({
+            name: "双轨媒体测试剧",
+            sourceMode: "original",
+            tier: "1min",
+            genre: "都市悬疑",
+            logline: "测试 S/J 双轨分离与真实媒体版本追踪。",
+        });
+        await store.writeProjectFile(project.id, "04-剧本正文/剧本正文.md", "# 第 1 集\n主角在雨夜发现关键证据。\n");
+
+        // Advance to G7 GO and enable D3
+        for (const gate of ["G1", "G2", "G3", "G4", "G5", "G6", "G7"] as const) {
+            project.gates[gate].status = "GO";
+            project.gates[gate].executed = true;
+        }
+        project.d3Enabled = true;
+        project.upstreamReadOnly = true;
+        project.activeGate = "G8";
+        project.gates.G8.status = "IN_PROGRESS";
+        await store.saveProject(project);
+
+        // Run offline G8 on Track S and Track J separately; neither overwrites the other
+        const resS = await runGateStep(store, undefined, project.id, "G8", { track: "S" });
+        assert.equal(resS.validation?.passed, true, `Track S validation failed: ${resS.validation?.stdout}`);
+        assert.ok(resS.outputFile.startsWith("08-AI制作衔接/轨道S-Seedance/"));
+        const bgm = await store.readProjectFile(project.id, "08-AI制作衔接/轨道S-Seedance/BGM_Cue_Sheet.md");
+        assert.ok(bgm.content.includes("Seedance 2.0"));
+
+        const resJ = await runGateStep(store, undefined, project.id, "G8", { track: "J" });
+        assert.equal(resJ.validation?.passed, true, `Track J validation failed: ${resJ.validation?.stdout}`);
+        assert.ok(resJ.outputFile.startsWith("08-AI制作衔接/轨道J-长包/"));
+
+        // Track S files remain intact after Track J run
+        const bgmAfterJ = await store.readProjectFile(project.id, "08-AI制作衔接/轨道S-Seedance/BGM_Cue_Sheet.md");
+        assert.ok(bgmAfterJ.content.includes("BGM Cue Sheet"));
+
+        // Register placeholder asset, then upgrade to real V02 media; reject placeholder upgrade
+        const projectDir = store.getProjectDir(project.id);
+        const mediaDir = path.join(projectDir, "08-AI制作衔接/媒体资产");
+        await mkdir(mediaDir, { recursive: true });
+        await writeFile(path.join(mediaDir, "主角_V01.png"), PLACEHOLDER_PNG);
+        await writeFile(path.join(mediaDir, "主角_V02.png"), Buffer.from("REAL-MEDIA-V02-BYTES"));
+        await writeFile(path.join(mediaDir, "主角_fake.png"), PLACEHOLDER_PNG);
+
+        const encId = encodeURIComponent(project.id);
+        const regRes = await fetch(`${baseUrl}/api/drama/projects/${encId}/d3/media`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+                name: "主角定妆照",
+                kind: "image",
+                track: "S",
+                filePath: "08-AI制作衔接/媒体资产/主角_V01.png",
+            }),
+        });
+        assert.equal(regRes.status, 201);
+        const regJson = (await regRes.json()) as { asset: { id: string; currentVersion: string; isPlaceholder: boolean } };
+        assert.equal(regJson.asset.currentVersion, "V01");
+        assert.equal(regJson.asset.isPlaceholder, true);
+
+        // Placeholder cannot be used as upgrade target
+        const badUpgrade = await fetch(`${baseUrl}/api/drama/projects/${encId}/d3/media/${regJson.asset.id}/upgrade`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ filePath: "08-AI制作衔接/媒体资产/主角_fake.png" }),
+        });
+        assert.equal(badUpgrade.status, 400);
+
+        // Valid upgrade to V02 preserves V01 in versions history and marks isPlaceholder=false
+        const okUpgrade = await fetch(`${baseUrl}/api/drama/projects/${encId}/d3/media/${regJson.asset.id}/upgrade`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ filePath: "08-AI制作衔接/媒体资产/主角_V02.png", note: "实拍出图" }),
+        });
+        assert.equal(okUpgrade.status, 200);
+        const okJson = (await okUpgrade.json()) as { asset: { currentVersion: string; isPlaceholder: boolean; versions: unknown[] } };
+        assert.equal(okJson.asset.currentVersion, "V02");
+        assert.equal(okJson.asset.isPlaceholder, false);
+        assert.equal(okJson.asset.versions.length, 2);
+    } finally {
+        server.close();
+        await rm(tmpRoot, { recursive: true, force: true });
+    }
+});

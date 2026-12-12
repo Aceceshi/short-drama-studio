@@ -2,6 +2,31 @@ export type DramaSourceMode = "original" | "novel" | "script" | "video";
 
 export type DramaTier = "1min" | "2min";
 
+export type DramaTrack = "S" | "J";
+
+export type DramaMediaKind = "image" | "video" | "audio";
+
+export interface DramaMediaVersion {
+    version: string;
+    filePath: string;
+    isPlaceholder: boolean;
+    note?: string;
+    createdAt: string;
+}
+
+export interface DramaMediaAsset {
+    id: string;
+    name: string;
+    kind: DramaMediaKind;
+    track: DramaTrack;
+    currentVersion: string;
+    filePath: string;
+    isPlaceholder: boolean;
+    canvasNodeId?: string;
+    versions: DramaMediaVersion[];
+    updatedAt: string;
+}
+
 export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G8";
 
 export type GateStatus = "LOCKED" | "IN_PROGRESS" | "GO" | "RECYCLE" | "ESCALATED" | "SKIPPED";
@@ -57,7 +82,9 @@ export interface DramaProjectState {
     upstreamReadOnly: boolean;
     d3Enabled: boolean;
     d3SpendAuthorized: boolean;
+    d3Track?: DramaTrack;
     d3CanvasId?: string;
+    mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;
     gates: Record<GateId, GateRecord>;
     recycleTickets: RecycleTicket[];

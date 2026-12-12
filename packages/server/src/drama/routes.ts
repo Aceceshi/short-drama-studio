@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { CanvasDocument } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { Express, NextFunction, Request, Response } from "express";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
@@ -7,10 +9,11 @@ import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
 import { executeModel } from "../models/execute.js";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { applyGateTransition, DramaGateError, GATE_ORDER } from "./gates.js";
+import { PLACEHOLDER_PNG } from "./placeholder.js";
 import { autofixGateValidation, runGateStep } from "./runner.js";
 import { runDramaValidation } from "./validator.js";
-import { DramaWorkspaceStore, resolveDramaWorkspaceRoot } from "./workspace.js";
-import type { AvailableTextModel, GateId } from "./types.js";
+import { DramaWorkspaceStore, resolveDramaWorkspaceRoot, resolveSafeProjectPath } from "./workspace.js";
+import type { AvailableTextModel, DramaMediaAsset, DramaMediaKind, DramaTrack, GateId } from "./types.js";
 
 function handleRoute(fn: (req: Request, res: Response) => Promise<void>) {
     return (req: Request, res: Response, next: NextFunction) => {
@@ -389,6 +392,97 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             project.updatedAt = new Date().toISOString();
             await store.saveProject(project);
             res.json({ ok: true, project });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/track",
+        handleRoute(async (req, res) => {
+            const track = req.body?.track;
+            if (track !== "S" && track !== "J") {
+                throw new DramaGateError("INVALID_TRACK", "轨道必须为 S 或 J", 400);
+            }
+            const project = await store.getProject(String(req.params.id));
+            project.d3Track = track;
+            project.updatedAt = new Date().toISOString();
+            await store.saveProject(project);
+            res.json({ ok: true, project });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/media",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+            const kind = req.body?.kind as DramaMediaKind;
+            const filePath = typeof req.body?.filePath === "string" ? req.body.filePath.trim() : "";
+            const track: DramaTrack = req.body?.track === "S" ? "S" : "J";
+            const canvasNodeId = typeof req.body?.canvasNodeId === "string" ? req.body.canvasNodeId.trim() || undefined : undefined;
+            if (!name || !filePath || !["image", "video", "audio"].includes(kind)) {
+                throw new DramaGateError("INVALID_MEDIA_ASSET", "媒体资产需要提供有效 name、kind 和 filePath", 400);
+            }
+            const project = await store.getProject(id);
+            const absPath = resolveSafeProjectPath(store.getProjectDir(id), filePath);
+            const bytes = await readFile(absPath).catch(() => {
+                throw new DramaGateError("MEDIA_FILE_NOT_FOUND", `媒体文件不存在: ${filePath}`, 404);
+            });
+            const isPlaceholder = bytes.equals(PLACEHOLDER_PNG);
+            const now = new Date().toISOString();
+            const asset: DramaMediaAsset = {
+                id: randomUUID(),
+                name,
+                kind,
+                track,
+                currentVersion: "V01",
+                filePath,
+                isPlaceholder,
+                canvasNodeId,
+                versions: [{ version: "V01", filePath, isPlaceholder, createdAt: now }],
+                updatedAt: now,
+            };
+            project.mediaAssets = [...(project.mediaAssets ?? []), asset];
+            project.updatedAt = now;
+            await store.saveProject(project);
+            res.status(201).json({ ok: true, asset, project });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/media/:assetId/upgrade",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const assetId = String(req.params.assetId);
+            const filePath = typeof req.body?.filePath === "string" ? req.body.filePath.trim() : "";
+            const note = typeof req.body?.note === "string" ? req.body.note.trim() || undefined : undefined;
+            if (!filePath) {
+                throw new DramaGateError("INVALID_MEDIA_ASSET", "升版必须提供新的 filePath", 400);
+            }
+            const project = await store.getProject(id);
+            const asset = (project.mediaAssets ?? []).find((item) => item.id === assetId);
+            if (!asset) {
+                throw new DramaGateError("MEDIA_ASSET_NOT_FOUND", "未找到对应媒体资产", 404);
+            }
+            if (asset.versions.some((v) => v.filePath === filePath)) {
+                throw new DramaGateError("MEDIA_VERSION_CONFLICT", "升版必须指向新文件，不能覆盖已有只读版本", 409);
+            }
+            const absPath = resolveSafeProjectPath(store.getProjectDir(id), filePath);
+            const bytes = await readFile(absPath).catch(() => {
+                throw new DramaGateError("MEDIA_FILE_NOT_FOUND", `媒体文件不存在: ${filePath}`, 404);
+            });
+            if (bytes.equals(PLACEHOLDER_PNG)) {
+                throw new DramaGateError("PLACEHOLDER_MEDIA_REJECTED", "占位图不能作为真实媒体升版", 400);
+            }
+            const nextVersion = `V${String(asset.versions.length + 1).padStart(2, "0")}`;
+            const now = new Date().toISOString();
+            asset.versions.push({ version: nextVersion, filePath, isPlaceholder: false, note, createdAt: now });
+            asset.currentVersion = nextVersion;
+            asset.filePath = filePath;
+            asset.isPlaceholder = false;
+            asset.updatedAt = now;
+            project.updatedAt = now;
+            await store.saveProject(project);
+            res.json({ ok: true, asset, project });
         }),
     );
 }

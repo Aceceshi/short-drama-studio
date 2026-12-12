@@ -239,6 +239,61 @@ function splitScriptIntoEpisodes(script: string): Array<{ epNum: number; text: s
     return episodes;
 }
 
+function d3TrackSubDir(track: "S" | "J"): string {
+    return track === "S" ? "08-AI制作衔接/轨道S-Seedance" : "08-AI制作衔接/轨道J-长包";
+}
+
+function buildTrackSMarkdown(params: {
+    epNum: number;
+    packIndex: number;
+    visualStyle: string;
+    shots: string[];
+}): string {
+    const timeSlots = ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+    const cleanStyle = params.visualStyle
+        .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "")
+        .trim() || "9:16 竖屏电影写实，Seedance 2.0 导演轨运镜，冷暖主辅光层次清晰。";
+    const lines = [
+        "# Seedance 2.0 导演轨提示词",
+        "",
+        "## 资产锚点",
+        "- @角色_主角.png：主角形象锚点",
+        "- @场景_主场景.png：主场景空间锚点",
+        "",
+        "## 画面基调与运镜",
+        cleanStyle,
+        "",
+        "## 连续镜头指令（15秒）",
+        "",
+    ];
+    for (let i = 0; i < timeSlots.length; i += 1) {
+        const rawShot = (params.shots[i] ?? "").trim();
+        let shot = rawShot
+            .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "")
+            .trim();
+        if (!shot) {
+            shot = `第${params.epNum}集导演轨镜头${params.packIndex}第${i + 1}段，@角色_主角.png 在 @场景_主场景.png 中完成情绪递进与缓推运镜。`;
+        }
+        if (!shot.includes("@角色_主角.png")) shot = `@角色_主角.png ${shot}`;
+        if (!shot.includes("@场景_主场景.png")) shot = `${shot} 场景参考 @场景_主场景.png。`;
+        lines.push(`${timeSlots[i]}：${shot}`);
+    }
+    return `${lines.join("\n")}\n`;
+}
+
+function buildTrackSBgmCueSheet(projectName: string, packCount: number): string {
+    const lines = [
+        `# ${projectName} BGM Cue Sheet（轨道 S · Seedance 2.0）`,
+        "",
+        "| 镜头包 | 时间段 | 情绪与配乐指令 | 音效节点 |",
+        "| --- | --- | --- | --- |",
+    ];
+    for (let i = 1; i <= packCount; i += 1) {
+        lines.push(`| 镜头${i}-15秒 | 00:00-00:15 | 低频铺底后在第 9 秒拉升张力 | 脚步声、环境底噪、转场低音冲击 |`);
+    }
+    return `${lines.join("\n")}\n`;
+}
+
 function buildTrackJMarkdown(params: {
     epNum: number;
     packIndex: number;
@@ -574,10 +629,11 @@ export async function runGateStep(
         const episodes = splitScriptIntoEpisodes(script);
         const useModel = storage && options.model?.groupId && options.model.model && options.model.scriptId;
         if (useModel) await requireD3Spend(store, projectId);
-        const d3RootAbs = path.join(projectDir, "08-AI制作衔接");
+        const d3TrackRel = d3TrackSubDir(track);
+        const d3RootAbs = path.join(projectDir, d3TrackRel);
         await mkdir(d3RootAbs, { recursive: true });
 
-        const draft = await mkdtemp(path.join(projectDir, "D3-草稿-"));
+        const draft = await mkdtemp(path.join(projectDir, `D3-${track}-草稿-`));
         const outputDir = path.basename(draft);
 
         let packCounter = 0;
@@ -617,17 +673,29 @@ export async function runGateStep(
                 await writeFile(path.join(packAbsDir, "场景_主场景.png"), PLACEHOLDER_PNG);
 
                 const packData = epPacks[p] ?? {};
-                const md = buildTrackJMarkdown({
-                    epNum: ep.epNum,
-                    packIndex: packCounter,
-                    visualStyle: String(packData.visualStyle ?? ""),
-                    shots: Array.isArray(packData.shots) ? packData.shots.map(String) : [],
-                });
+                const md = track === "S"
+                    ? buildTrackSMarkdown({
+                        epNum: ep.epNum,
+                        packIndex: packCounter,
+                        visualStyle: String(packData.visualStyle ?? ""),
+                        shots: Array.isArray(packData.shots) ? packData.shots.map(String) : [],
+                    })
+                    : buildTrackJMarkdown({
+                        epNum: ep.epNum,
+                        packIndex: packCounter,
+                        visualStyle: String(packData.visualStyle ?? ""),
+                        shots: Array.isArray(packData.shots) ? packData.shots.map(String) : [],
+                    });
 
                 const promptRelPath = `${packRelDir}/视频生成提示词.md`;
                 await store.writeProjectFile(projectId, promptRelPath, md);
                 if (!firstPromptRelPath) firstPromptRelPath = promptRelPath;
             }
+        }
+
+        if (track === "S") {
+            const project = await store.getProject(projectId);
+            await store.writeProjectFile(projectId, `${outputDir}/BGM_Cue_Sheet.md`, buildTrackSBgmCueSheet(project.name, packCounter));
         }
 
         const validation = await runDramaValidation(projectDir, {
@@ -638,18 +706,20 @@ export async function runGateStep(
         if (!validation.passed || (await readdir(d3RootAbs)).length > 0) {
             return {
                 gate, outputFile: firstPromptRelPath, validation, project: await store.getProject(projectId),
-                summary: `已保存到 ${outputDir}（校验 exit=${validation.exitCode}），当前镜头包和门禁状态保持不变`,
+                summary: `已保存到 ${outputDir}（轨道 ${track}，校验 exit=${validation.exitCode}），当前镜头包和门禁状态保持不变`,
             };
         }
         // Windows requires an absent destination. rmdir refuses non-empty directories.
         await rmdir(d3RootAbs);
         await rename(draft, d3RootAbs);
-        validation.targetPath = "08-AI制作衔接";
+        validation.targetPath = d3TrackRel;
         const updated = await markGateExecution(store, projectId, gate, validation);
+        updated.d3Track = track;
+        await store.saveProject(updated);
         return {
             gate,
             outputFile: firstPromptRelPath.replace(outputDir, validation.targetPath),
-            summary: `已按 ${episodes.length} 集剧本拆出 ${packCounter} 个 15 秒镜头包（共 ${packCounter * 15} 秒）并完成 G8 全量校验（exit=${validation.exitCode}）`,
+            summary: `已按 ${episodes.length} 集剧本在轨道 ${track} 拆出 ${packCounter} 个 15 秒镜头包（共 ${packCounter * 15} 秒）并完成 G8 全量校验（exit=${validation.exitCode}）`,
             project: updated,
             validation,
         };

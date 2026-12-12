@@ -44,3 +44,8 @@ The writing workflow owns configurable episode counts and batches. Canon owns th
 - Import only the four-column G1A rename table. Reject missing, ambiguous or conflicting names before writing. G2 takes current names from Canon. G4 continues to use BLK-10 for old names and aliases.
 - The ledger records the planting, recovery window, deadline, extension approval, resolution evidence, status and affected batches. At G4 check the last episode in scope. Deadlines are inclusive. Partial disclosure remains open. Report malformed entries, overdue entries and unsupported closures as blocking issues without losing Python diagnostics.
 - Verify in disposable projects with unchanged and changed saves, conflicting mappings, alias leaks, deadline boundaries, partial disclosure, recovery and abandonment. Snapshot expiry across old episode edits remains separate.
+
+## Stage 3 D3 production
+
+- Separate Track S (`08-AI制作衔接/轨道S-Seedance`, with Seedance 2.0 director prompts and `BGM_Cue_Sheet.md`) and Track J (`08-AI制作衔接/轨道J-长包`) outputs so rerunning one track preserves the other. Persist `d3Track` via `POST /api/drama/projects/:id/d3/track` or G8 execution.
+- Track media assets in `project.mediaAssets` via `POST /api/drama/projects/:id/d3/media` and read-only version upgrades (`V01` -> `V02`) via `POST /api/drama/projects/:id/d3/media/:assetId/upgrade`. Reject placeholder PNG bytes as upgrade targets and reject overwriting existing version file paths.

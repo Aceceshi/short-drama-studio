@@ -149,9 +149,14 @@ export async function runDramaValidation(
                 throw new DramaGateError("TARGET_NOT_FOUND", `D3 目标目录不存在: ${targetRel}`, 404);
             }
             const track = options.track === "S" ? "S" : "J";
+            const trackSubDir = track === "S" ? "08-AI制作衔接/轨道S-Seedance" : "08-AI制作衔接/轨道J-长包";
+            if (!options.targetPath?.trim() && (await fileExists(path.join(projectDir, trackSubDir)))) {
+                targetRel = trackSubDir;
+            }
+            const resolvedTargetAbs = resolveSafeProjectPath(projectDir, targetRel);
             args = [
                 path.join(scriptsDir, scriptName),
-                targetAbs,
+                resolvedTargetAbs,
                 "--track",
                 track,
                 "--report-json",
