@@ -297,3 +297,13 @@ export function setD3SpendAuthorization(projectId: string, authorized: boolean) 
         },
     );
 }
+
+export function setD3Track(projectId: string, track: "S" | "J") {
+    return requestJson<{ ok: true; project: DramaProjectState }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/d3/track`,
+        {
+            method: "POST",
+            body: JSON.stringify({ track }),
+        },
+    );
+}

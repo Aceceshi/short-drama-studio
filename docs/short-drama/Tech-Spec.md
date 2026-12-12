@@ -49,3 +49,8 @@ The writing workflow owns configurable episode counts and batches. Canon owns th
 
 - Separate Track S (`08-AI制作衔接/轨道S-Seedance`, with Seedance 2.0 director prompts and `BGM_Cue_Sheet.md`) and Track J (`08-AI制作衔接/轨道J-长包`) outputs so rerunning one track preserves the other. Persist `d3Track` via `POST /api/drama/projects/:id/d3/track` or G8 execution.
 - Track media assets in `project.mediaAssets` via `POST /api/drama/projects/:id/d3/media` and read-only version upgrades (`V01` -> `V02`) via `POST /api/drama/projects/:id/d3/media/:assetId/upgrade`. Reject placeholder PNG bytes as upgrade targets and reject overwriting existing version file paths.
+
+## Stage 4 unified workbench
+
+- Sync the selected D3 track (`d3Track`) between the project page and `/api/drama/projects/:id/d3/track`, and load track-specific lens packs when opening the D3 canvas (with legacy flat-layout fallback).
+- Display `project.mediaAssets` versions and placeholder/real media status inside the G8 panel, and provide direct header navigation from the drama project page to Agent creation (`/create`) and personal assets (`/assets`).

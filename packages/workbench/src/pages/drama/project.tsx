@@ -34,6 +34,7 @@ import {
     runDramaGateStep,
     runDramaValidator,
     setD3SpendAuthorization,
+    setD3Track as updateD3Track,
     SOURCE_MODE_LABELS,
     transitionDramaGate,
     writeDramaFile,
@@ -299,6 +300,7 @@ export default function DramaProjectPage() {
             setFiles(res.files);
             setSelectedGate(res.project.activeGate);
             setRecycleTarget(res.project.activeGate);
+            if (res.project.d3Track) setD3Track(res.project.d3Track);
             focusGateFile(res.project.activeGate, res.files);
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "加载项目失败" });
@@ -579,9 +581,12 @@ export default function DramaProjectPage() {
                 await store.load();
             }
 
-            // Collect all generated D3 lens pack prompt files sorted by lens number
-            const packFiles = files
-                .filter((f) => /^08-AI制作衔接\/镜头\d+-[^/]+\/视频生成提示词\.md$/.test(f.path))
+            // Collect generated D3 lens pack prompt files for the active track, falling back to legacy flat layout
+            const trackDir = d3Track === "S" ? "轨道S-Seedance" : "轨道J-长包";
+            const trackPattern = new RegExp(`^08-AI制作衔接/${trackDir}/镜头\\d+-[^/]+/视频生成提示词\\.md$`);
+            const legacyPattern = /^08-AI制作衔接\/镜头\d+-[^/]+\/视频生成提示词\.md$/;
+            const matchedTrackFiles = files.filter((f) => trackPattern.test(f.path));
+            const packFiles = (matchedTrackFiles.length ? matchedTrackFiles : files.filter((f) => legacyPattern.test(f.path)))
                 .sort((a, b) => {
                     const numA = Number(a.path.match(/镜头(\d+)-/)?.[1] ?? 0);
                     const numB = Number(b.path.match(/镜头(\d+)-/)?.[1] ?? 0);
@@ -590,7 +595,8 @@ export default function DramaProjectPage() {
 
             const loadedPacks: Array<{ packName: string; content: string }> = [];
             for (const pf of packFiles) {
-                const packName = pf.path.split("/")[1] || "镜头1-15秒";
+                const segments = pf.path.split("/");
+                const packName = segments[segments.length - 2] || "镜头1-15秒";
                 try {
                     const res = await readDramaFile(project.id, pf.path);
                     loadedPacks.push({ packName, content: res.file.content.trim() });
@@ -816,6 +822,21 @@ export default function DramaProjectPage() {
                         >
                             <ArrowLeft className="h-3.5 w-3.5" />
                             <span>大厅</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => navigate("/create")}
+                            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                        >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>Agent 创作</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => navigate("/assets")}
+                            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                        >
+                            <span>我的资产</span>
                         </button>
                         <div className="flex flex-wrap items-center gap-2">
                             <h1 className="text-sm font-semibold text-foreground">{project.name}</h1>
@@ -1063,18 +1084,45 @@ export default function DramaProjectPage() {
                                 </div>
                             )}
 
-                            {/* G8 轨道选择 */}
+                            {/* G8 轨道选择与真实媒体版本追踪 */}
                             {selectedGate === "G8" && activeGateRecord.status !== "LOCKED" && (
-                                <div className="mt-3 flex items-center gap-2 text-xs">
-                                    <span className="text-muted-foreground">制作轨道</span>
-                                    <select
-                                        value={d3Track}
-                                        onChange={(e) => setD3Track(e.target.value as "J" | "S")}
-                                        className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
-                                    >
-                                        <option value="J">轨道 J（即梦 / LibTV）</option>
-                                        <option value="S">轨道 S（Seedance 2.0）</option>
-                                    </select>
+                                <div className="mt-3 flex flex-col gap-2 text-xs">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-muted-foreground">制作轨道</span>
+                                        <select
+                                            value={d3Track}
+                                            onChange={(e) => {
+                                                const nextTrack = e.target.value as "J" | "S";
+                                                setD3Track(nextTrack);
+                                                void updateD3Track(project.id, nextTrack)
+                                                    .then((res) => setProject(res.project))
+                                                    .catch(() => {});
+                                            }}
+                                            className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
+                                        >
+                                            <option value="J">轨道 J（即梦 / LibTV）</option>
+                                            <option value="S">轨道 S（Seedance 2.0）</option>
+                                        </select>
+                                    </div>
+                                    {(project.mediaAssets?.length ?? 0) > 0 && (
+                                        <div className="rounded-md border border-border bg-muted/30 p-2">
+                                            <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                                                媒体资产版本（{project.mediaAssets!.length}）
+                                            </div>
+                                            <div className="flex flex-col gap-1">
+                                                {project.mediaAssets!.map((asset) => (
+                                                    <div key={asset.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                                        <span className="truncate text-foreground">
+                                                            {asset.name} · 轨 {asset.track}
+                                                        </span>
+                                                        <span className={asset.isPlaceholder ? "shrink-0 text-amber-600 dark:text-amber-400" : "shrink-0 text-emerald-600 dark:text-emerald-400"}>
+                                                            {asset.currentVersion}（{asset.isPlaceholder ? "占位图" : "真实媒体"}）
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             )}
 
