@@ -1,3 +1,4 @@
+import type { CanvasDocument } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { Express, NextFunction, Request, Response } from "express";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
@@ -60,7 +61,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 for (const group of channel.groups ?? []) {
                     if (!group.apiKey) continue;
                     for (const model of group.models ?? []) {
-                        if (model.capability !== "text") continue;
+                        if (model.capability !== "text" || !model.scriptId) continue;
                         models.push({
                             channelId: channel.id,
                             channelName: channel.name,
@@ -182,6 +183,10 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 track: req.body?.track,
                 maxShotDuration: req.body?.maxShotDuration,
             });
+            if (validation.kind === "d3" && validation.targetPath !== "08-AI制作衔接") {
+                res.json({ ok: true, validation, project });
+                return;
+            }
             project.lastValidation = validation;
             if (req.body?.kind === "g4") {
                 if (project.activeGate === "G4" || project.gates.G4.status === "IN_PROGRESS" || project.gates.G4.status === "RECYCLE") {
@@ -262,7 +267,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 options.storage,
                 {
                     action: "text",
-                    call: { groupId, model, scriptId, script: resolvedScript.source },
+                    call: { groupId, model, scriptId, script: resolvedScript.source, systemPrompt: "", reasoningEffort: "auto" },
                     prompt,
                     messages: [{ role: "user", content: prompt }],
                 },
@@ -324,6 +329,30 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 files,
                 summary: { genre, logline, hooks, characters },
             });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/canvas",
+        handleRoute(async (req, res) => {
+            const canvasId = req.body?.canvasId;
+            if (typeof canvasId !== "string" || !canvasId.trim()) {
+                throw new DramaGateError("INVALID_CANVAS_ID", "缺少画布 ID", 400);
+            }
+            const project = await store.getProject(String(req.params.id));
+            const canvas = (await options?.storage?.read<CanvasDocument>("projects", canvasId))?.value;
+            if (!canvas || canvas.id !== canvasId) {
+                throw new DramaGateError("CANVAS_NOT_FOUND", "画布尚未保存", 404);
+            }
+            if (project.d3CanvasId === canvasId) return void res.json({ ok: true, project });
+            if (project.d3CanvasId || canvas.title !== `【短剧】${project.name} · D3-4` ||
+                !canvas.nodes.some((node) => node.id.startsWith("drama-d3-")) ||
+                (await store.listProjects()).some((item) => item.d3CanvasId === canvasId)) {
+                throw new DramaGateError("CANVAS_CONFLICT", "画布与短剧项目不匹配或已被关联", 409);
+            }
+            project.d3CanvasId = canvasId;
+            await store.saveProject(project);
+            res.json({ ok: true, project });
         }),
     );
 

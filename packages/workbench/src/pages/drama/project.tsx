@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
     autofixDramaGate,
+    bindD3Canvas,
     extractDramaSummary,
     GATE_ORDER,
     getDramaProject,
@@ -282,7 +283,8 @@ export default function DramaProjectPage() {
                     return;
                 }
             }
-            if (fileList.length > 0) void openFile(fileList[0].path);
+            const fallback = fileList.find((file) => !file.isPlaceholder);
+            if (fallback) void openFile(fallback.path);
         },
         [openFile],
     );
@@ -517,7 +519,10 @@ export default function DramaProjectPage() {
     const checklist = useMemo(() => {
         if (!activeGateRecord) return [];
         const items: Array<{ label: string; done: boolean }> = [
-            { label: `执行 ${activeGateRecord.id}（${activeGateRecord.label}）生成产物`, done: Boolean(activeGateRecord.executed) },
+            {
+                label: activeGateRecord.id === "G8" ? "生成分镜提示词包" : `执行 ${activeGateRecord.id}（${activeGateRecord.label}）生成产物`,
+                done: Boolean(activeGateRecord.executed),
+            },
         ];
         if (stepConfig.validationKind) {
             items.push({
@@ -604,7 +609,10 @@ export default function DramaProjectPage() {
             }
 
             const canvasTitle = `【短剧】${project.name} · D3-4`;
-            const existing = useCanvasStore.getState().projects.find((item) => item.title === canvasTitle);
+            const existing = useCanvasStore.getState().projects.find((item) =>
+                project.d3CanvasId ? item.id === project.d3CanvasId : item.title === canvasTitle,
+            );
+            if (project.d3CanvasId && !existing) throw new Error("关联画布未加载或已删除，请恢复后重试");
             const existingById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
 
             // Column X coordinates: Col 1 Assets -> Col 2 Storyboard Prompts -> Col 3 Videos
@@ -713,6 +721,7 @@ export default function DramaProjectPage() {
             });
 
             if (existing) {
+                setProject((await bindD3Canvas(project.id, existing.id)).project);
                 useCanvasStore.getState().updateProject(existing.id, { nodes, connections });
                 await useCanvasStore.getState().flush(existing.id);
                 navigate(`/canvas/${existing.id}`);
@@ -726,6 +735,7 @@ export default function DramaProjectPage() {
             });
 
             await useCanvasStore.getState().flush(newCanvasId);
+            setProject((await bindD3Canvas(project.id, newCanvasId)).project);
             navigate(`/canvas/${newCanvasId}`);
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "自动创建画布项目失败" });
@@ -748,6 +758,7 @@ export default function DramaProjectPage() {
     };
 
     const showD3HeaderControls = project != null && (project.gates.G7.status === "GO" || selectedGate === "G8");
+    const activePlaceholderCount = files.filter((file) => file.isPlaceholder && /^08-AI制作衔接\/镜头\d+-/.test(file.path)).length;
     const showValidationReportForGate =
         project?.lastValidation != null &&
         stepConfig.validationKind != null &&
@@ -890,6 +901,8 @@ export default function DramaProjectPage() {
                             <button
                                 key={item.path}
                                 type="button"
+                                title={item.path}
+                                disabled={item.isPlaceholder}
                                 onClick={() => void openFile(item.path)}
                                 className={`mb-1 flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs ${
                                     selectedFile === item.path
@@ -901,6 +914,7 @@ export default function DramaProjectPage() {
                                     <FileText className="h-3.5 w-3.5 shrink-0" />
                                     <span className="truncate">{item.path}</span>
                                 </span>
+                                {item.isPlaceholder && <span className="shrink-0 text-muted-foreground">占位图</span>}
                                 {item.readOnly && <Lock className="h-3 w-3 shrink-0 text-blue-500" />}
                             </button>
                         ))}
@@ -952,6 +966,13 @@ export default function DramaProjectPage() {
                                     {activeGateRecord.phase} · {activeGateRecord.status}
                                 </span>
                             </div>
+
+                            {selectedGate === "G8" && (
+                                <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                                    G8 只校验提示词包。请在画布中确认图片和视频是否已生成。
+                                    {activePlaceholderCount > 0 && `当前镜头包中有 ${activePlaceholderCount} 个占位图文件。`}
+                                </p>
+                            )}
 
                             {/* 仅在需要模型的步骤展示文本模型选择器 */}
                             {(stepConfig.needsModel || selectedGate === "G8") && (
@@ -1305,7 +1326,7 @@ export default function DramaProjectPage() {
 
                             {parsedValidation.blocks.length === 0 && parsedValidation.warnings.length === 0 && (
                                 <p className="mt-2 text-[11px] text-emerald-600 dark:text-emerald-400">
-                                    全部硬校验与警戒项均已通过，无异常问题。
+                                    {selectedGate === "G8" ? "提示词包未报告拦截或警告。" : "全部硬校验与警戒项均已通过，无异常问题。"}
                                 </p>
                             )}
                         </section>

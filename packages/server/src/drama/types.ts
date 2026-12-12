@@ -54,6 +54,7 @@ export interface DramaProjectState {
     upstreamReadOnly: boolean;
     d3Enabled: boolean;
     d3SpendAuthorized: boolean;
+    d3CanvasId?: string;
     totalRecycleCount: number;
     gates: Record<GateId, GateRecord>;
     recycleTickets: RecycleTicket[];
@@ -63,6 +64,7 @@ export interface DramaProjectState {
 }
 
 export interface DramaProjectFileItem {
+    isPlaceholder: boolean;
     path: string;
     name: string;
     directory: string;

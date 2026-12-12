@@ -2,6 +2,7 @@ import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promi
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInitialGates, DramaGateError, isUpstreamReadOnlyPath } from "./gates.js";
+import { PLACEHOLDER_PNG } from "./placeholder.js";
 import type {
     CreateDramaProjectInput,
     DramaProjectFileItem,
@@ -231,12 +232,15 @@ export class DramaWorkspaceStore {
                     await walk(full, rel);
                 } else {
                     const info = await stat(full);
+                    const isPlaceholder = entry.isFile() && info.size === PLACEHOLDER_PNG.length &&
+                        /\.png$/i.test(entry.name) && (await readFile(full)).equals(PLACEHOLDER_PNG);
                     items.push({
                         path: rel,
                         name: entry.name,
                         directory: relBase || ".",
                         readOnly: project.upstreamReadOnly && isUpstreamReadOnlyPath(rel),
                         size: info.size,
+                        isPlaceholder,
                         updatedAt: info.mtime.toISOString(),
                     });
                 }

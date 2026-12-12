@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
+import { checkCanvasSpend } from "../drama/canvas-spend.js";
 import { logger } from "../utils/logger.js";
 import { toModelError } from "@infinite-canvas/model-runtime/execute";
 import { executeModel, type RemoteVideo } from "./execute.js";
@@ -98,6 +99,9 @@ export class ModelTasks {
             try {
                 await started;
                 if (request) {
+                    if (request.action === "image" || request.action === "video") {
+                        await checkCanvasSpend(this.storage, record.snapshot.target);
+                    }
                     const result = await executeModel(this.storage, request, signal, onText, { taskId, onUpstream: (entry) => upstream.push(entry) });
                     await pendingWrite;
                     if (typeof result === "object" && "upstreamId" in result) {

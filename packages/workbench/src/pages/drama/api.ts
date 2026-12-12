@@ -68,6 +68,7 @@ export interface DramaProjectState {
     upstreamReadOnly: boolean;
     d3Enabled: boolean;
     d3SpendAuthorized: boolean;
+    d3CanvasId?: string;
     totalRecycleCount: number;
     gates: Record<GateId, GateRecord>;
     recycleTickets: RecycleTicket[];
@@ -77,6 +78,7 @@ export interface DramaProjectState {
 }
 
 export interface DramaProjectFileItem {
+    isPlaceholder: boolean;
     path: string;
     name: string;
     directory: string;
@@ -247,6 +249,13 @@ export function runDramaValidator(
             method: "POST",
             body: JSON.stringify(payload),
         },
+    );
+}
+
+export function bindD3Canvas(projectId: string, canvasId: string) {
+    return requestJson<{ ok: true; project: DramaProjectState }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/d3/canvas`,
+        { method: "POST", body: JSON.stringify({ canvasId }) },
     );
 }
 
