@@ -322,15 +322,15 @@ function buildTrackSMarkdown(params: {
     return `${lines.join("\n")}\n`;
 }
 
-function buildTrackSBgmCueSheet(projectName: string, packCount: number): string {
+function buildTrackSBgmCueSheet(projectName: string, durations: number[]): string {
     const lines = [
         `# ${projectName} BGM Cue Sheet（轨道 S · Seedance 2.0）`,
         "",
         "| 镜头包 | 时间段 | 情绪与配乐指令 | 音效节点 |",
         "| --- | --- | --- | --- |",
     ];
-    for (let i = 1; i <= packCount; i += 1) {
-        lines.push(`| 镜头${i}-15秒 | 00:00-00:15 | 低频铺底后在第 9 秒拉升张力 | 脚步声、环境底噪、转场低音冲击 |`);
+    for (const [i, duration] of durations.entries()) {
+        lines.push(`| 镜头${i + 1}-${duration}秒 | 00:00-00:${duration} | 低频铺底后在第 9 秒拉升张力 | 脚步声、环境底噪、转场低音冲击 |`);
     }
     return `${lines.join("\n")}\n`;
 }
@@ -395,6 +395,7 @@ export async function runGateStep(
     projectId: string,
     gate: GateId,
     options: GateRunOptions = {},
+    textModel?: (prompt: string) => Promise<string>,
 ): Promise<GateRunResult> {
     const project = await store.getProject(projectId);
     const gateRec = project.gates[gate];
@@ -402,7 +403,7 @@ export async function runGateStep(
         throw new DramaGateError("INVALID_GATE", `未知门禁: ${gate}`, 400);
     }
     if (gateRec.status === "LOCKED") {
-        throw new DramaGateError("GATE_LOCKED", `门禁 ${gate} 尚未解锁，请先完成并放行前置门禁（G8 需在 G7 放行后点击启动施工）`, 409);
+        throw new DramaGateError("GATE_LOCKED", `门禁 ${gate} 尚未解锁，请先完成并放行前置门禁（G8 需在 G7B 放行后点击启动施工）`, 409);
     }
     if (gateRec.status === "SKIPPED") {
         throw new DramaGateError("GATE_SKIPPED", `原创项目跳过 ${gate}，无需执行`, 409);
@@ -416,6 +417,7 @@ export async function runGateStep(
         return storage;
     };
 
+    const generateText = textModel ?? ((prompt: string) => callHostTextModel(requireStorage(), options.model, prompt));
     const projectDir = store.getProjectDir(projectId);
 
     if (gate === "G1") {
@@ -671,7 +673,7 @@ export async function runGateStep(
     }
 
     if (gate === "G7B") {
-        const shotDuration: 15 | 30 = options.shotDuration === 30 ? 30 : (project.d3ShotDuration === 30 ? 30 : 15);
+        const shotDuration: 15 | 30 = options.shotDuration ?? project.d3ShotDuration ?? 15;
         const packsPerEp = shotDuration === 30 ? 2 : 4;
         const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
         const episodes = splitScriptIntoEpisodes(script);
@@ -691,25 +693,16 @@ export async function runGateStep(
                 "每个分镜正文包含：视觉风格、出场资产（如 @角色_主角.png、@场景_主场景.png）、景别与运镜、画面动作流程、台词与音效。",
                 `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 4000)}`,
             ].join("\n");
-            const raw = await callHostTextModel(requireStorage(), options.model, prompt);
+            const raw = await generateText(prompt);
             const epMatches = [...raw.matchAll(/(?:^|\n)##\s*分镜\s*\d+[^\n]*/g)];
-            if (epMatches.length > 0) {
-                for (let i = 0; i < epMatches.length; i += 1) {
-                    globalIndex += 1;
-                    const start = (epMatches[i].index ?? 0) + epMatches[i][0].length;
-                    const end = i + 1 < epMatches.length ? (epMatches[i + 1].index ?? raw.length) : raw.length;
-                    const body = raw.slice(start, end).trim();
-                    sections.push(`## 分镜 ${globalIndex}（第${ep.epNum}集 · ${shotDuration}秒）`);
-                    sections.push("");
-                    sections.push(body);
-                    sections.push("");
-                }
-            } else {
+            if (epMatches.length !== packsPerEp) {
+                throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集应有 ${packsPerEp} 个分镜，实际返回 ${epMatches.length} 个`, 422);
+            }
+            for (const [i, match] of epMatches.entries()) {
+                const body = raw.slice(match.index! + match[0].length, epMatches[i + 1]?.index).trim();
+                if (!body) throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集分镜 ${i + 1} 为空`, 422);
                 globalIndex += 1;
-                sections.push(`## 分镜 ${globalIndex}（第${ep.epNum}集 · ${shotDuration}秒）`);
-                sections.push("");
-                sections.push(raw.trim());
-                sections.push("");
+                sections.push(`## 分镜 ${globalIndex}（第${ep.epNum}集 · ${shotDuration}秒）`, "", body, "");
             }
         }
         await store.writeProjectFile(projectId, "08-AI制作衔接/文字分镜表.md", `${sections.join("\n").trim()}\n`);
@@ -727,12 +720,12 @@ export async function runGateStep(
 
     if (gate === "G8") {
         const track = options.track === "S" ? "S" : "J";
-        const shotDuration: 15 | 30 = options.shotDuration === 30 ? 30 : (project.d3ShotDuration === 30 ? 30 : 15);
+        const shotDuration: 15 | 30 = options.shotDuration ?? project.d3ShotDuration ?? 15;
         const storyboardMd = await readIfExists(store, projectId, "08-AI制作衔接/文字分镜表.md");
         const storyboardSections = parseStoryboardSections(storyboardMd);
         const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
         const episodes = splitScriptIntoEpisodes(script);
-        const useModel = Boolean(storage && options.model?.groupId && options.model.model && options.model.scriptId);
+        const useModel = Boolean(options.model?.groupId && options.model.model && options.model.scriptId);
         if (!useModel) {
             throw new DramaGateError("MODEL_REQUIRED", "运行 G8 生成分镜提示词前，请先选择文本模型", 400);
         }
@@ -744,7 +737,7 @@ export async function runGateStep(
         const draft = await mkdtemp(path.join(projectDir, `D3-${track}-草稿-`));
         const outputDir = path.basename(draft);
 
-        let packCounter = 0;
+        const durations: number[] = [];
         let firstPromptRelPath = "";
 
         if (storyboardSections.length > 0) {
@@ -759,7 +752,7 @@ export async function runGateStep(
                     `\n【分镜 ${section.index}（第 ${section.epNum} 集 · ${dur} 秒）】：\n${section.body.slice(0, 3500)}`,
                 ].join("\n");
                 await requireD3Spend(store, projectId);
-                const raw = await callHostTextModel(storage!, options.model, aiPrompt);
+                const raw = await generateText(aiPrompt);
                 const parsed = parseJsonFromAi(raw);
                 const packObj = (Array.isArray(parsed) ? parsed[0] : parsed) as { visualStyle?: unknown; shots?: unknown[] } | null;
                 const shots = Array.isArray(packObj?.shots) ? packObj.shots.map(extractShotText).filter(Boolean) : [];
@@ -767,8 +760,8 @@ export async function runGateStep(
                     throw new DramaGateError("INVALID_STORYBOARD", `分镜 ${section.index} 仅返回 ${shots.length} 条有效分镜段（需 5 条），请重试`, 422);
                 }
 
-                packCounter += 1;
-                const packName = `镜头${packCounter}-${dur}秒`;
+                durations.push(dur);
+                const packName = `镜头${durations.length}-${dur}秒`;
                 const packRelDir = `${outputDir}/${packName}`;
                 const packAbsDir = path.join(projectDir, packRelDir);
                 await mkdir(packAbsDir);
@@ -778,14 +771,14 @@ export async function runGateStep(
                 const md = track === "S"
                     ? buildTrackSMarkdown({
                         epNum: section.epNum,
-                        packIndex: packCounter,
+                        packIndex: durations.length,
                         duration: dur,
                         visualStyle: String(packObj?.visualStyle ?? ""),
                         shots,
                     })
                     : buildTrackJMarkdown({
                         epNum: section.epNum,
-                        packIndex: packCounter,
+                        packIndex: durations.length,
                         duration: dur,
                         visualStyle: String(packObj?.visualStyle ?? ""),
                         shots,
@@ -809,7 +802,7 @@ export async function runGateStep(
                     `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 3500)}`,
                 ].join("\n");
                 await requireD3Spend(store, projectId);
-                const raw = await callHostTextModel(storage!, options.model, aiPrompt);
+                const raw = await generateText(aiPrompt);
                 const parsed = parseJsonFromAi(raw);
                 if (!Array.isArray(parsed) || parsed.length < packsPerEp) {
                     throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集分镜模型未返回完整的 ${packsPerEp} 个镜头包，请重试`, 422);
@@ -817,8 +810,8 @@ export async function runGateStep(
                 const epPacks = parsed as Array<{ visualStyle?: unknown; shots?: unknown[] }>;
 
                 for (let p = 0; p < packsPerEp; p += 1) {
-                    packCounter += 1;
-                    const packName = `镜头${packCounter}-${shotDuration}秒`;
+                    durations.push(shotDuration);
+                    const packName = `镜头${durations.length}-${shotDuration}秒`;
                     const packRelDir = `${outputDir}/${packName}`;
                     const packAbsDir = path.join(projectDir, packRelDir);
                     await mkdir(packAbsDir);
@@ -833,14 +826,14 @@ export async function runGateStep(
                     const md = track === "S"
                         ? buildTrackSMarkdown({
                             epNum: ep.epNum,
-                            packIndex: packCounter,
+                            packIndex: durations.length,
                             duration: shotDuration,
                             visualStyle: String(packData.visualStyle ?? ""),
                             shots,
                         })
                         : buildTrackJMarkdown({
                             epNum: ep.epNum,
-                            packIndex: packCounter,
+                            packIndex: durations.length,
                             duration: shotDuration,
                             visualStyle: String(packData.visualStyle ?? ""),
                             shots,
@@ -855,7 +848,7 @@ export async function runGateStep(
 
         if (track === "S") {
             const project = await store.getProject(projectId);
-            await store.writeProjectFile(projectId, `${outputDir}/BGM_Cue_Sheet.md`, buildTrackSBgmCueSheet(project.name, packCounter));
+            await store.writeProjectFile(projectId, `${outputDir}/BGM_Cue_Sheet.md`, buildTrackSBgmCueSheet(project.name, durations));
         }
 
         const validation = await runDramaValidation(projectDir, {
@@ -879,7 +872,7 @@ export async function runGateStep(
         return {
             gate,
             outputFile: firstPromptRelPath.replace(outputDir, validation.targetPath),
-            summary: `已按 ${episodes.length} 集剧本在轨道 ${track} 拆出 ${packCounter} 个 15 秒镜头包（共 ${packCounter * 15} 秒）并完成 G8 全量校验（exit=${validation.exitCode}）`,
+            summary: `已按 ${episodes.length} 集剧本在轨道 ${track} 拆出 ${durations.length} 个镜头包（共 ${durations.reduce((sum, duration) => sum + duration, 0)} 秒）并完成 G8 全量校验（exit=${validation.exitCode}）`,
             project: updated,
             validation,
         };

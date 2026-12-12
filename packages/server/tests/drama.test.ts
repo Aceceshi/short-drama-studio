@@ -75,6 +75,13 @@ test("drama gates enforce predecessor lock, recycle freeze, and D3 upstream read
             }
             project = applyGateTransition(project, gate, { action: "go" });
         }
+        assert.equal(project.activeGate, "G7B");
+        assert.equal(project.gates.G7B.status, "IN_PROGRESS");
+        assert.throws(() => applyGateTransition(project, "G8", { action: "start" }), { code: "PREDECESSOR_LOCKED" });
+        assert.throws(() => applyGateTransition(project, "G7B", { action: "go" }), { code: "GATE_REQUIREMENTS_UNMET" });
+        project.gates.G7B.executed = true;
+        project = applyGateTransition(project, "G7B", { action: "go" });
+        assert.equal(project.activeGate, "G7B");
         assert.equal(project.gates.G8.status, "LOCKED");
         project = applyGateTransition(project, "G8", { action: "start", note: "人工启动 D3" });
         assert.equal(project.d3Enabled, true);
@@ -362,31 +369,79 @@ test("Stage 3 D3: separate S and J tracks, media version upgrades, and spend gua
         });
         await store.writeProjectFile(project.id, "04-剧本正文/剧本正文.md", "# 第 1 集\n主角在雨夜发现关键证据。\n");
 
-        // Advance to G7 GO and enable D3
+        const legacy = async () => {
+            const copy = structuredClone(project);
+            Reflect.deleteProperty(copy.gates, "G7B");
+            await store.saveProject(copy);
+            return store.getProject(project.id);
+        };
+        assert.equal((await legacy()).gates.G7B.status, "LOCKED");
         for (const gate of ["G1", "G2", "G3", "G4", "G5", "G6", "G7"] as const) {
             project.gates[gate].status = "GO";
             project.gates[gate].executed = true;
         }
-        project.d3Enabled = true;
-        project.upstreamReadOnly = true;
-        project.activeGate = "G8";
-        project.gates.G8.status = "IN_PROGRESS";
-        await store.saveProject(project);
-
-        // Run offline G8 on Track S and Track J separately; neither overwrites the other
-        const resS = await runGateStep(store, undefined, project.id, "G8", { track: "S" });
-        assert.equal(resS.validation?.passed, true, `Track S validation failed: ${resS.validation?.stdout}`);
-        assert.ok(resS.outputFile.startsWith("08-AI制作衔接/轨道S-Seedance/"));
-        const bgm = await store.readProjectFile(project.id, "08-AI制作衔接/轨道S-Seedance/BGM_Cue_Sheet.md");
-        assert.ok(bgm.content.includes("Seedance 2.0"));
-
-        const resJ = await runGateStep(store, undefined, project.id, "G8", { track: "J" });
-        assert.equal(resJ.validation?.passed, true, `Track J validation failed: ${resJ.validation?.stdout}`);
-        assert.ok(resJ.outputFile.startsWith("08-AI制作衔接/轨道J-长包/"));
-
-        // Track S files remain intact after Track J run
-        const bgmAfterJ = await store.readProjectFile(project.id, "08-AI制作衔接/轨道S-Seedance/BGM_Cue_Sheet.md");
-        assert.ok(bgmAfterJ.content.includes("BGM Cue Sheet"));
+        project.activeGate = "G7";
+        project = await legacy();
+        assert.equal(project.activeGate, "G7B");
+        assert.equal(project.gates.G7B.status, "IN_PROGRESS");
+        const model = { groupId: "offline", model: "offline", scriptId: "offline" };
+        await assert.rejects(runGateStep(store, undefined, project.id, "G7B", { model }, async () => "缺少分镜"),
+            { code: "INVALID_STORYBOARD" });
+        const initial = project;
+        for (const shotDuration of [30, 15] as const) {
+            project = structuredClone(initial);
+            project.d3ShotDuration = 30;
+            await store.saveProject(project);
+            const count = 60 / shotDuration;
+            const markers = Array.from({ length: count }, (_, i) => `画面编号${i + 1}`);
+            const board = await runGateStep(store, undefined, project.id, "G7B", { model, shotDuration },
+                async () => markers.map((marker, i) => `## 分镜 ${i + 1}\n${marker}`).join("\n"));
+            assert.equal(board.project.d3ShotDuration, shotDuration);
+            const table = await store.readProjectFile(project.id, "08-AI制作衔接/文字分镜表.md");
+            assert.equal(table.content.split(`· ${shotDuration}秒）`).length - 1, count);
+            project = applyGateTransition(board.project, "G7B", { action: "go" });
+            project = applyGateTransition(project, "G8", { action: "start" });
+            const restored = await legacy();
+            assert.equal(restored.gates.G7B.status, "GO");
+            assert.equal(restored.activeGate, "G8");
+            await assert.rejects(runGateStep(store, undefined, project.id, "G8"), { code: "MODEL_REQUIRED" });
+            await assert.rejects(runGateStep(store, undefined, project.id, "G8", { model }), { code: "D3_SPEND_LOCKED" });
+            project.d3SpendAuthorized = true;
+            await store.saveProject(project);
+            for (const track of ["S", "J"] as const) {
+                let calls = 0;
+                const result = await runGateStep(store, undefined, project.id, "G8", { track, model }, async prompt => {
+                    const marker = markers[calls++];
+                    assert.ok(prompt.includes(marker));
+                    return JSON.stringify({ visualStyle: marker, shots: Array(5).fill("主角在雨夜发现关键证据，镜头推进。") });
+                });
+                assert.equal(calls, count);
+                assert.equal(result.validation?.passed, true, JSON.stringify(result.validation));
+                assert.match(result.summary, /共 60 秒/);
+                const root = path.posix.dirname(path.posix.dirname(result.outputFile));
+                assert.ok(root.startsWith(`08-AI制作衔接/轨道${track}-`));
+                for (const [i, marker] of markers.entries()) {
+                    const file = `${root}/镜头${i + 1}-${shotDuration}秒/视频生成提示词.md`;
+                    const { content } = await store.readProjectFile(project.id, file);
+                    assert.ok(content.includes(marker));
+                    if (i === 0 && shotDuration === 30) {
+                        const broken = content.replace("0.0–6.0秒", "0.0–5.0秒").replace("6.0–12.0秒", "5.0–12.0秒");
+                        await store.writeProjectFile(project.id, file, broken);
+                        const check = await runDramaValidation(store.getProjectDir(project.id), { kind: "d3", track, targetPath: root });
+                        assert.equal(check.passed, false);
+                        assert.match(check.stdout, /D3-BLK-SLOTS/);
+                        await store.writeProjectFile(project.id, file, content);
+                    }
+                    const step = shotDuration / 5;
+                    for (let n = 0; n < 5; n++) assert.ok(content.includes(`${n * step}.0–${(n + 1) * step}.0秒`));
+                }
+            }
+            const bgm = await store.readProjectFile(project.id, "08-AI制作衔接/轨道S-Seedance/BGM_Cue_Sheet.md");
+            assert.ok(bgm.content.includes(`镜头${count}-${shotDuration}秒`));
+            if (shotDuration === 30) {
+                await rm(path.join(store.getProjectDir(project.id), "08-AI制作衔接"), { recursive: true });
+            }
+        }
 
         // Register placeholder asset, then upgrade to real V02 media; reject placeholder upgrade
         const projectDir = store.getProjectDir(project.id);

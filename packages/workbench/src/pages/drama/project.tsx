@@ -1216,9 +1216,9 @@ export default function DramaProjectPage() {
                             {/* 本步骤核心执行按钮 */}
                             {activeGateRecord.status === "LOCKED" ? (
                                 <div className="mt-3 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
-                                    {selectedGate === "G8" && project.gates.G7.status === "GO" ? (
+                                    {selectedGate === "G8" && project.gates.G7B.status === "GO" ? (
                                         <div className="flex flex-col gap-2">
-                                            <span>G7 已放行，启动 G8 后将锁定 01-07 为物理只读并开启 D3 制作。</span>
+                                            <span>G7B 已放行，启动 G8 后将锁定 01-07 为物理只读并开启 D3 制作。</span>
                                             <button
                                                 type="button"
                                                 disabled={busyGate}

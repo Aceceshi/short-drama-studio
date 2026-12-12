@@ -235,8 +235,8 @@ export function applyGateTransition(
         const following = getNextGate(gateId, next.sourceMode);
         if (following && next.gates[following].status === "LOCKED") {
             if (following === "G8") {
-                // G8 requires explicit human start after G7 Go, keep LOCKED until started
-                next.activeGate = "G7";
+                // G8 requires explicit human start after G7B Go, keep LOCKED until started
+                next.activeGate = gateId;
             } else {
                 next.gates[following].status = "IN_PROGRESS";
                 next.gates[following].updatedAt = now;

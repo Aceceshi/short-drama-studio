@@ -127,7 +127,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 episodeCount: req.body?.episodeCount,
                 model: req.body?.model,
                 track: req.body?.track,
-                shotDuration: req.body?.shotDuration === 30 ? 30 : 15,
+                shotDuration: req.body?.shotDuration === 30 || req.body?.shotDuration === 15 ? req.body.shotDuration : undefined,
             });
             const files = await store.listFiles(id);
             res.json({ ok: true, ...result, files });

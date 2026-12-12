@@ -115,6 +115,12 @@ def _check_common_hygiene(
                 )
 
 
+def _check_studio_slots(duration, slots, rel, blocks):
+    step = duration / 5
+    if slots != [(i * step, (i + 1) * step) for i in range(5)]:
+        _add_issue(blocks, "D3-BLK-SLOTS", rel, f"Expected five consecutive {step:g}s slots from 0 to {duration:g}s.")
+
+
 def _validate_track_j_pack(
     pack_dir: pathlib.Path,
     max_chars: int,
@@ -269,6 +275,8 @@ def _validate_track_j_pack(
         if cur_shot is not None:
             shots.append(cur_shot)
 
+        if dir_duration in (15, 30):
+            _check_studio_slots(dir_duration, [(sh["start"], sh["end"]) for sh in shots], rel_prompt, blocks)
         shot_count = len(shots)
         if shot_count == 0:
             _add_issue(
@@ -424,6 +432,15 @@ def _validate_track_s_dir(
                 )
 
         m_dur = SEEDANCE_DUR_RE.search(text)
+        heading = re.search(r"^## 连续镜头指令（(\d+)秒）", text, re.MULTILINE)
+        pack = PACK_DIR_RE.match(mf.parent.name)
+        if pack and float(pack.group(2)) in (15, 30):
+            duration = float(pack.group(2))
+            slots = re.findall(r"^(\d+\.\d+)[–-](\d+\.\d+)秒[：:]", text, re.MULTILINE)
+            _check_studio_slots(duration, [(float(a), float(b)) for a, b in slots], rel, blocks)
+            if any(float(m.group(1)) != duration for m in (heading, m_dur) if m):
+                _add_issue(blocks, "D3S-BLK-DUR", rel, "Prompt duration differs from directory duration.")
+        m_dur = m_dur or heading
         dur_val: float | None = None
         if m_dur:
             dur_val = float(m_dur.group(1))
@@ -496,7 +513,7 @@ def validate_d3(
             )
     else:
         eff_chars = max_chars if max_chars is not None else 2000
-        eff_dur = max_duration if max_duration is not None else 15.0
+        eff_dur = max_duration if max_duration is not None else 30.0
         packs = _validate_track_s_dir(target_dir, eff_chars, max_images, 4.0, eff_dur, blocks, warnings)
 
     verdict = "BLOCK" if blocks else ("WARNING" if warnings else "PASS")
@@ -543,7 +560,7 @@ def main() -> int:
     ap.add_argument("target_dir", type=pathlib.Path, help="Scene delivery dir or single lens package dir")
     ap.add_argument("--track", choices=["J", "S"], default="J", help="J=Jimeng/LibTV, S=Seedance 2.0")
     ap.add_argument("--max-chars", type=int, default=None, help="Override character limit (default J=15000, S=2000)")
-    ap.add_argument("--max-duration", type=float, default=None, help="Override pack duration limit (default J=30s, S=15s)")
+    ap.add_argument("--max-duration", type=float, default=None, help="Override pack duration limit (default J=30s, S=30s)")
     ap.add_argument("--max-shot-duration", type=float, default=None, help="Optional max duration per shot for Track J (e.g. 3.0)")
     ap.add_argument("--max-images", type=int, default=9, help="Max reference images for Track S (default 9)")
     ap.add_argument("--report-md", type=pathlib.Path, default=None)

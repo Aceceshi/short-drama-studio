@@ -119,6 +119,7 @@ export class DramaWorkspaceStore {
                 executed: Boolean(g8 && g8.status !== "LOCKED"),
                 updatedAt: project.updatedAt,
             };
+            if (project.gates.G7B.status === "IN_PROGRESS") project.activeGate = "G7B";
         }
         const canonFile = path.join(this.getProjectDir(projectId), CANON_FILE);
         if (await exists(canonFile)) {
