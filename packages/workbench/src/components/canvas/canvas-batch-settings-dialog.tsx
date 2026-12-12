@@ -10,6 +10,7 @@ import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import type { CanvasViewController } from "@workbench/lib/canvas/canvas-view";
+import { executeCommand } from "@workbench/lib/plugins/commands";
 import { hostContext } from "@workbench/lib/canvas/host-actions";
 import { getNodeDefinition } from "@workbench/lib/canvas/node-registry";
 import { normalizeGenerationOptions } from "@workbench/lib/generation-options";
@@ -108,7 +109,7 @@ export function CanvasBatchSettingsDialog({ open, session, view, onClose }: Canv
 
         setApplying(true);
         try {
-            await hostContext(session).commands.execute(canvasApply, { ops }, { scope: view.scope });
+            await executeCommand(canvasApply, { ops }, { session, scope: view.scope, source: { kind: "ui" } });
             toast.success(`已批量更新 ${ops.length} 个节点设置。`, workbenchMessageOptions.success);
             onClose();
         } catch (error) {

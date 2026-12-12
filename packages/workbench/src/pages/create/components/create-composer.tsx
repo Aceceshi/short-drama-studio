@@ -39,7 +39,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
     onPreviewReference: (reference: ReferenceImage, references?: ReferenceImage[]) => void;
     onOpenPrompts: () => void;
     onOpenAssets: () => void;
-    onOpenSkills: () => void;
+    onOpenSkills?: () => void;
     selectedSkillCount?: number;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
     onStop?: () => void;
@@ -160,12 +160,12 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                     <TooltipProvider>
                         <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
-                        <ComposerTool
+                        {onOpenSkills && <ComposerTool
                             label={selectedSkillCount ? `技能管理（已挂载 ${selectedSkillCount} 个）` : "上传 / 管理技能"}
                             icon={<Sparkles className="size-4" />}
                             badge={selectedSkillCount || undefined}
                             onClick={onOpenSkills}
-                        />
+                        />}
                     </TooltipProvider>
                     <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
                         {running && onStop ? <Square className="size-4 fill-current" /> : running ? <LoaderCircle className="animate-spin" /> : <Send />}
