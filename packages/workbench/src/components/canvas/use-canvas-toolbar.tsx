@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { Hand, LocateFixed, MousePointer2, Palette, Puzzle, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { Hand, LocateFixed, MousePointer2, Palette, Puzzle, Redo2, SlidersHorizontal, Trash2, Undo2, Upload } from "lucide-react";
 import type { PluginMenu, PluginMenuItem } from "@infinite-canvas/plugin-sdk";
 import { canvasDeleteNodes, canvasFocusNode, canvasRedo, canvasUndo, commands, menus, panels } from "@infinite-canvas/plugin-sdk/builtin";
 import { PluginError } from "@infinite-canvas/shared/plugins";
@@ -12,7 +12,7 @@ import { builtinPlugin } from "@workbench/lib/plugins/registry";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { getPluginContributions } from "@workbench/lib/plugins/runtime";
 
-export type CanvasToolbarPanel = "appearance" | "extensions" | null;
+export type CanvasToolbarPanel = "appearance" | "extensions" | "batch-settings" | null;
 
 export function registerCanvasToolbar(session: CanvasSession, view: CanvasViewController, getPanel: () => CanvasToolbarPanel, setPanel: (panel: CanvasToolbarPanel) => void, reportError: (text: string) => void) {
     const signal = AbortSignal.any([session.signal, view.scope.signal]);
@@ -55,6 +55,7 @@ export function registerCanvasToolbar(session: CanvasSession, view: CanvasViewCo
             ];
             const trailing: PluginMenuItem[] = [
                 { id: "builtin:appearance:separator", type: "separator" },
+                { id: "builtin:batch-settings", type: "action", title: "批量设置比例与模型", icon: <SlidersHorizontal />, active: panel === "batch-settings", run: () => setPanel(getPanel() === "batch-settings" ? null : "batch-settings") },
                 { id: "builtin:appearance", type: "action", title: "画布外观", icon: <Palette />, active: panel === "appearance", run: () => setPanel(getPanel() === "appearance" ? null : "appearance") },
                 { id: "builtin:selection:separator", type: "separator", hidden: !snapshot.selection.nodeIds.length },
                 { id: "builtin:delete", type: "action", title: "删除选中", icon: <Trash2 />, hidden: !snapshot.selection.nodeIds.length, disabled: !snapshot.selection.nodeIds.length, danger: true, run: () => ctx.commands.execute(canvasDeleteNodes, { nodeIds: [...canvas.getSelectedIds()] }, options).catch((error) => failed(error, "暂时无法删除选中内容，请重试。")) },

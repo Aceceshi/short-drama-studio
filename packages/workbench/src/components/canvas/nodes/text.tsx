@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight, RefreshCw, Star } from "lucide-react";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -14,7 +15,10 @@ type TextSlot = NonNullable<NonNullable<ReadonlyCanvasNode["metadata"]>["texts"]
 export function TextContent({ ctx }: CanvasNodeContentProps) {
     const { node, theme, expanded } = ctx;
     const [editing, setEditing] = useState(false);
+    const [hoverRect, setHoverRect] = useState<DOMRect | null>(null);
     const textarea = useRef<HTMLTextAreaElement>(null);
+    const contentRef = useRef<HTMLDivElement>(null);
+    const hoverTimerRef = useRef<number | null>(null);
     const texts = node.metadata?.texts ?? [];
     const primaryId = node.metadata?.primaryTextId ?? texts[0]?.id;
     const primary = texts.find((text) => text.id === primaryId);
@@ -35,6 +39,37 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
         window.addEventListener("pointerdown", outside, true);
         return () => { input?.removeEventListener("wheel", wheel); window.removeEventListener("pointerdown", outside, true); };
     }, [editing]);
+
+    useEffect(() => {
+        if (editing) setHoverRect(null);
+    }, [editing]);
+
+    useEffect(() => () => {
+        if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    }, []);
+
+    const clearHoverTimer = () => {
+        if (hoverTimerRef.current !== null) {
+            window.clearTimeout(hoverTimerRef.current);
+            hoverTimerRef.current = null;
+        }
+    };
+
+    const scheduleHoverOpen = () => {
+        if (editing || !content) return;
+        clearHoverTimer();
+        hoverTimerRef.current = window.setTimeout(() => {
+            const rect = contentRef.current?.getBoundingClientRect();
+            if (rect) setHoverRect(rect);
+        }, 250);
+    };
+
+    const scheduleHoverClose = () => {
+        clearHoverTimer();
+        hoverTimerRef.current = window.setTimeout(() => {
+            setHoverRect(null);
+        }, 150);
+    };
 
     const update = (content: string) => {
         void ctx.commands.execute(nodeSetTextContent, { nodeId: node.id, content }, { scope: ctx.scope }).catch((error) => { if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); });
@@ -63,9 +98,24 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
                 style={textStyle} value={content} references={references} highlightLabels={false} onChange={update}
                 onBlur={() => setEditing(false)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(false); }}
                 onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}
-            /> : content ? <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${padding}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>{content}</div>
+            /> : content ? <div
+                ref={contentRef}
+                className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${padding}`}
+                style={textStyle}
+                onMouseEnter={scheduleHoverOpen}
+                onMouseLeave={scheduleHoverClose}
+                onWheel={(event) => event.stopPropagation()}
+            >{content}</div>
                 : primary ? <TextSlotStatus ctx={ctx} text={primary} /> : <div className="p-4 font-mono" style={{ color: theme.node.placeholder }}>双击编辑文字</div>}
         </div>
+        {hoverRect && !editing && content ? <TextHoverDetailPortal
+            anchorRect={hoverRect}
+            title={node.title || "文本详情"}
+            content={content}
+            theme={theme}
+            onMouseEnter={clearHoverTimer}
+            onMouseLeave={scheduleHoverClose}
+        /> : null}
         {texts.length > 1 ? <button
             type="button" className="absolute right-2.5 top-2.5 z-30 flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.12)] backdrop-blur-md transition hover:scale-[1.02]"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} aria-label={expanded ? "备选文本已展开" : "备选文本已收起"}
@@ -97,4 +147,59 @@ function TextSlotStatus({ ctx, text }: { ctx: CanvasNodeContext; text: TextSlot 
         {failed ? <span className="text-xs leading-5">{text.errorDetails || "生成失败"}</span> : loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">没有返回内容</span>}
         {loading ? <span className="text-[10px] tracking-[0.2em]">生成中</span> : null}
     </div>;
+}
+
+function TextHoverDetailPortal({
+    anchorRect,
+    title,
+    content,
+    theme,
+    onMouseEnter,
+    onMouseLeave,
+}: {
+    anchorRect: DOMRect;
+    title: string;
+    content: string;
+    theme: CanvasNodeContext["theme"];
+    onMouseEnter: () => void;
+    onMouseLeave: () => void;
+}) {
+    const margin = 16;
+    const gap = 12;
+    const width = Math.min(520, window.innerWidth - margin * 2);
+    const maxHeight = window.innerHeight - margin * 2;
+    const spaceRight = window.innerWidth - anchorRect.right - margin;
+    const left = spaceRight >= width + gap
+        ? anchorRect.right + gap
+        : Math.max(margin, Math.min(anchorRect.left - width - gap, window.innerWidth - width - margin));
+    const top = Math.max(margin, Math.min(anchorRect.top, window.innerHeight - Math.min(maxHeight, 420) - margin));
+
+    return createPortal(
+        <div
+            data-canvas-no-zoom
+            className="fixed z-[1200] flex flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur"
+            style={{
+                left,
+                top,
+                width,
+                maxHeight,
+                background: theme.toolbar.panel,
+                borderColor: theme.toolbar.border,
+                color: theme.node.text,
+            }}
+            onMouseEnter={onMouseEnter}
+            onMouseLeave={onMouseLeave}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+        >
+            <div className="shrink-0 border-b px-4 py-2.5 text-xs font-medium" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }}>
+                {title}
+            </div>
+            <div className="thin-scrollbar overflow-y-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-sm leading-6 select-text">
+                {content}
+            </div>
+        </div>,
+        document.body,
+    );
 }

@@ -17,6 +17,7 @@ import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { AnimatedThemeToggler } from "@workbench/components/ui/animated-theme-toggler";
 import { useCanvasToolbar, type CanvasToolbarPanel } from "@workbench/components/canvas/use-canvas-toolbar";
+import { CanvasBatchSettingsDialog } from "./canvas-batch-settings-dialog";
 
 const backgroundOptions = [
     { value: "dots", label: "点", Icon: CircleDot },
@@ -47,7 +48,7 @@ export function CanvasToolbar({ session, view }: { session: CanvasSession; view:
 
     // Close extension-node and canvas-appearance popovers when clicking outside the toolbar and its panels.
     useEffect(() => {
-        if (!panel) return;
+        if (!panel || panel === "batch-settings") return;
         const handlePointerDown = (event: PointerEvent) => {
             if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
                 setToolbarPanel(null);
@@ -114,6 +115,12 @@ export function CanvasToolbar({ session, view }: { session: CanvasSession; view:
                     </div>
                 </div>
             ) : null}
+            <CanvasBatchSettingsDialog
+                open={panel === "batch-settings"}
+                session={session}
+                view={view}
+                onClose={() => setToolbarPanel(null)}
+            />
         </div>
     );
 }

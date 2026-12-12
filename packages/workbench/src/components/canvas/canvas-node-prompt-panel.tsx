@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
+import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Square } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { toast } from "sonner";
@@ -27,6 +27,7 @@ import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resourc
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { requestImageQuestion } from "@workbench/services/api/image";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -53,6 +54,15 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    const [rebuildingStoryboards, setRebuildingStoryboards] = useState(false);
+    const isEpisodeScriptNode = mode === "text" && (node.metadata?.dramaRole === "episode-script" || node.id.startsWith("drama-d3-script-"));
+    const downstreamPromptNodes = isEpisodeScriptNode
+        ? ctx.getConnections()
+            .filter((edge) => edge.fromNodeId === node.id)
+            .map((edge) => nodes.find((item) => item.id === edge.toNodeId))
+            .filter((item): item is ReadonlyCanvasNode => Boolean(item && item.type === "text"))
+            .sort((a, b) => a.position.y - b.position.y)
+        : [];
     const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
     const onConfigChange = (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
         const current = ctx.getNode(nodeId);
@@ -88,6 +98,56 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
 
     const openExpandedEditor = () => {
         setExpanded(true);
+    };
+
+    const rebuildDownstreamStoryboards = async () => {
+        if (rebuildingStoryboards || downstreamPromptNodes.length === 0) return;
+        const scriptText = String(node.metadata?.content || "").trim();
+        if (!scriptText) {
+            toast.error("当前剧本原文节点为空，请先填写剧本内容。", workbenchMessageOptions.error);
+            return;
+        }
+        const track = node.metadata?.dramaTrack === "S" ? "S" : "J";
+        const epNum = Number(node.metadata?.dramaEpisode) || 1;
+        const packCount = downstreamPromptNodes.length;
+        const extraInstruction = prompt.trim();
+        const aiPrompt = [
+            `你是 AI 影视分镜导演。请将以下《第 ${epNum} 集》剧本拆分为 ${packCount} 个连续的 15 秒视频生成包（完整覆盖本集剧情）。`,
+            "每个 15 秒包拆分为 5 个 3 秒镜头（shots 数组长度必须为 5）。",
+            extraInstruction ? `额外修改要求：${extraInstruction}` : "",
+            "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
+            "[",
+            '  { "visualStyle": "本段 9:16 竖屏电影视觉风格与布光描述", "shots": ["0-3秒画面描述，包含 @角色_主角.png 和 @场景_主场景.png", "3-6秒...", "6-9秒...", "9-12秒...", "12-15秒..."] }',
+            "]",
+            "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
+            `\n【剧本原文】：\n${scriptText.slice(0, 4500)}`,
+        ].filter(Boolean).join("\n");
+
+        setRebuildingStoryboards(true);
+        try {
+            const raw = await requestImageQuestion(config, [{ role: "user", content: aiPrompt }], () => {}, { signal: ctx.scope.signal });
+            const parsed = parseStoryboardJson(raw);
+            if (!Array.isArray(parsed) || parsed.length < packCount) {
+                throw new Error(`分镜模型未返回完整的 ${packCount} 个镜头包，请重试`);
+            }
+            const ops = downstreamPromptNodes.map((targetNode, index) => {
+                const pack = parsed[index] as { visualStyle?: unknown; shots?: unknown[] };
+                const shots = Array.isArray(pack?.shots) ? pack.shots.map(extractStoryboardShot).filter(Boolean) : [];
+                if (shots.length < 5) {
+                    throw new Error(`第 ${index + 1} 个镜头包仅返回 ${shots.length} 条有效分镜（需 5 条），请重试`);
+                }
+                const content = formatStoryboardMarkdown(track, String(pack?.visualStyle ?? ""), shots);
+                return { type: "update_node" as const, id: targetNode.id, metadata: { status: "success" as const, content } };
+            });
+            await ctx.commands.execute(canvasApply, { ops }, { scope: ctx.scope });
+            toast.success(`已根据剧本原文重推并更新 ${ops.length} 个视频分镜提示词。`, workbenchMessageOptions.success);
+        } catch (error) {
+            if (!ctx.scope.signal.aborted) {
+                toast.error(error instanceof Error ? error.message : getPluginErrorMessage(error), workbenchMessageOptions.error);
+            }
+        } finally {
+            setRebuildingStoryboards(false);
+        }
     };
 
     const promptPlaceholder = ({ "image": "描述要生成的图片内容", "video": "描述要生成的视频内容", "audio": "描述要生成的音频内容", "text": "请输入你想要生成的文本内容", "editImage": "请输入你想要把这张图修改成什么", "editText": "请输入你想要将本段文本修改成什么" } as Record<string, string>)[mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode];
@@ -148,25 +208,39 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                         </>
                     )}
                 </div>
-                <Button
-                    type="button" variant={isRunning ? "destructive" : "default"}
-                    className="h-10 min-w-16 shrink-0 rounded-full px-3"
-                    disabled={!isRunning && !prompt && !canUseReferences}
-                    onClick={() => (isRunning ? void ctx.commands.execute(nodeStop, { nodeId: node.id, confirm: true }, { scope: ctx.scope }).catch(report) : submit())}
-                    aria-label={(isRunning ? "停止生成" : "生成")}
-                >
-                    <span className="flex items-center gap-1.5">
-                        {isRunning ? (
-                            <>
-                                <LoaderCircle className="size-4 animate-spin" />
-                                <Square className="size-3.5 fill-current" />
-                                <span className="text-xs font-medium">停止</span>
-                            </>
-                        ) : (
-                            <ArrowUp className="size-4" />
-                        )}
-                    </span>
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                    {downstreamPromptNodes.length > 0 ? (
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            className="h-10 shrink-0 rounded-full px-3"
+                            disabled={rebuildingStoryboards || isRunning}
+                            onClick={() => void rebuildDownstreamStoryboards()}
+                        >
+                            {rebuildingStoryboards ? <LoaderCircle className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                            <span className="text-xs font-medium">{rebuildingStoryboards ? "重推中..." : `重推分镜 (${downstreamPromptNodes.length})`}</span>
+                        </Button>
+                    ) : null}
+                    <Button
+                        type="button" variant={isRunning ? "destructive" : "default"}
+                        className="h-10 min-w-16 shrink-0 rounded-full px-3"
+                        disabled={!isRunning && !prompt && !canUseReferences}
+                        onClick={() => (isRunning ? void ctx.commands.execute(nodeStop, { nodeId: node.id, confirm: true }, { scope: ctx.scope }).catch(report) : submit())}
+                        aria-label={(isRunning ? "停止生成" : "生成")}
+                    >
+                        <span className="flex items-center gap-1.5">
+                            {isRunning ? (
+                                <>
+                                    <LoaderCircle className="size-4 animate-spin" />
+                                    <Square className="size-3.5 fill-current" />
+                                    <span className="text-xs font-medium">停止</span>
+                                </>
+                            ) : (
+                                <ArrowUp className="size-4" />
+                            )}
+                        </span>
+                    </Button>
+                </div>
             </div>
             <CanvasDialog title="编辑提示词" open={expanded} width={760} onClose={() => setExpanded(false)}>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
@@ -221,4 +295,51 @@ function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
     if (key === "audioFormat") return { audioFormat: value };
     if (key === "audioSpeed") return { audioSpeed: value };
     return { audioInstructions: value };
+}
+
+function parseStoryboardJson(raw: string): unknown {
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = (fenced ? fenced[1] : raw).trim();
+    const start = candidate.indexOf("[");
+    const end = candidate.lastIndexOf("]");
+    if (start === -1 || end === -1 || end <= start) return null;
+    try {
+        return JSON.parse(candidate.slice(start, end + 1));
+    } catch {
+        return null;
+    }
+}
+
+function extractStoryboardShot(item: unknown): string {
+    if (typeof item === "string") return item.trim();
+    if (item && typeof item === "object") {
+        const record = item as Record<string, unknown>;
+        for (const key of ["prompt", "description", "content", "text", "shot"]) {
+            if (typeof record[key] === "string" && record[key].trim()) return record[key].trim();
+        }
+    }
+    return "";
+}
+
+function formatStoryboardMarkdown(track: "S" | "J", visualStyle: string, shots: string[]): string {
+    const timeSlots = ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+    const cleanStyle = visualStyle.replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "").trim()
+        || (track === "S" ? "9:16 竖屏电影写实，Seedance 2.0 导演轨运镜，冷暖主辅光层次清晰。" : "9:16 竖屏影视写实风格，冷暖对比布光，浅景深电影质感。");
+    const lines = track === "S"
+        ? ["# Seedance 2.0 导演轨提示词", "", "## 资产锚点", "- @角色_主角.png：主角形象锚点", "- @场景_主场景.png：主场景空间锚点", "", "## 画面基调与运镜", cleanStyle, "", "## 连续镜头指令（15秒）", ""]
+        : ["# 01｜资产引用", "- @角色_主角.png：主角形象参考", "- @场景_主场景.png：主场景空间参考", "", "# 02｜视觉风格", cleanStyle, "", "# 03｜禁止项", "禁止出现文字水印、画面畸变、多手指与光影闪烁。", "", "# 04｜分镜", "视频时长：15秒", ""];
+    for (let i = 0; i < timeSlots.length; i += 1) {
+        let shot = shots[i].replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "").trim();
+        if (track === "S") {
+            if (!shot.includes("@角色_主角.png")) shot = `@角色_主角.png ${shot}`;
+            if (!shot.includes("@场景_主场景.png")) shot = `${shot} 场景参考 @场景_主场景.png。`;
+            lines.push(`${timeSlots[i]}：${shot}`);
+        } else {
+            if (!shot.includes("@角色_主角.png") && !shot.includes("@场景_主场景.png")) shot = `@场景_主场景.png 中，@角色_主角.png ${shot}`;
+            if (shot.length > 420) shot = `${shot.slice(0, 415)}。`;
+            lines.push(`## ${timeSlots[i]}`);
+            lines.push(shot);
+        }
+    }
+    return `${lines.join("\n")}\n`;
 }
