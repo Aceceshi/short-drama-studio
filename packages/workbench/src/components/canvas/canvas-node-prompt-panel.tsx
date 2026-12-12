@@ -1,3 +1,4 @@
+import { buildTimeSlots } from "@infinite-canvas/shared/drama";
 import { useEffect, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Square } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -110,14 +111,16 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         const track = node.metadata?.dramaTrack === "S" ? "S" : "J";
         const epNum = Number(node.metadata?.dramaEpisode) || 1;
         const packCount = downstreamPromptNodes.length;
+        const duration = node.metadata?.dramaShotDuration === 30 ||
+            /视频时长：30秒|连续镜头指令（30秒）/.test(String(downstreamPromptNodes[0].metadata?.content)) ? 30 : 15;
         const extraInstruction = prompt.trim();
         const aiPrompt = [
-            `你是 AI 影视分镜导演。请将以下《第 ${epNum} 集》剧本拆分为 ${packCount} 个连续的 15 秒视频生成包（完整覆盖本集剧情）。`,
-            "每个 15 秒包拆分为 5 个 3 秒镜头（shots 数组长度必须为 5）。",
+            `你是 AI 影视分镜导演。请将以下《第 ${epNum} 集》剧本拆分为 ${packCount} 个连续的 ${duration} 秒视频生成包（完整覆盖本集剧情）。`,
+            `每个包拆分为 5 个 ${duration / 5} 秒镜头（shots 数组长度必须为 5）。`,
             extraInstruction ? `额外修改要求：${extraInstruction}` : "",
             "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
             "[",
-            '  { "visualStyle": "本段 9:16 竖屏电影视觉风格与布光描述", "shots": ["0-3秒画面描述，包含 @角色_主角.png 和 @场景_主场景.png", "3-6秒...", "6-9秒...", "9-12秒...", "12-15秒..."] }',
+            JSON.stringify({ visualStyle: "本段 9:16 竖屏电影视觉风格与布光描述", shots: buildTimeSlots(duration).map(slot => `${slot}画面描述`) }),
             "]",
             "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
             `\n【剧本原文】：\n${scriptText.slice(0, 4500)}`,
@@ -136,7 +139,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                 if (shots.length < 5) {
                     throw new Error(`第 ${index + 1} 个镜头包仅返回 ${shots.length} 条有效分镜（需 5 条），请重试`);
                 }
-                const content = formatStoryboardMarkdown(track, String(pack?.visualStyle ?? ""), shots);
+                const content = formatStoryboardMarkdown(track, duration, String(pack?.visualStyle ?? ""), shots);
                 return { type: "update_node" as const, id: targetNode.id, metadata: { status: "success" as const, content } };
             });
             await ctx.commands.execute(canvasApply, { ops }, { scope: ctx.scope });
@@ -321,13 +324,13 @@ function extractStoryboardShot(item: unknown): string {
     return "";
 }
 
-function formatStoryboardMarkdown(track: "S" | "J", visualStyle: string, shots: string[]): string {
-    const timeSlots = ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+function formatStoryboardMarkdown(track: "S" | "J", duration: 15 | 30, visualStyle: string, shots: string[]): string {
+    const timeSlots = buildTimeSlots(duration);
     const cleanStyle = visualStyle.replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "").trim()
         || (track === "S" ? "9:16 竖屏电影写实，Seedance 2.0 导演轨运镜，冷暖主辅光层次清晰。" : "9:16 竖屏影视写实风格，冷暖对比布光，浅景深电影质感。");
     const lines = track === "S"
-        ? ["# Seedance 2.0 导演轨提示词", "", "## 资产锚点", "- @角色_主角.png：主角形象锚点", "- @场景_主场景.png：主场景空间锚点", "", "## 画面基调与运镜", cleanStyle, "", "## 连续镜头指令（15秒）", ""]
-        : ["# 01｜资产引用", "- @角色_主角.png：主角形象参考", "- @场景_主场景.png：主场景空间参考", "", "# 02｜视觉风格", cleanStyle, "", "# 03｜禁止项", "禁止出现文字水印、画面畸变、多手指与光影闪烁。", "", "# 04｜分镜", "视频时长：15秒", ""];
+        ? ["# Seedance 2.0 导演轨提示词", "", "## 资产锚点", "- @角色_主角.png：主角形象锚点", "- @场景_主场景.png：主场景空间锚点", "", "## 画面基调与运镜", cleanStyle, "", `## 连续镜头指令（${duration}秒）`, ""]
+        : ["# 01｜资产引用", "- @角色_主角.png：主角形象参考", "- @场景_主场景.png：主场景空间参考", "", "# 02｜视觉风格", cleanStyle, "", "# 03｜禁止项", "禁止出现文字水印、画面畸变、多手指与光影闪烁。", "", "# 04｜分镜", `视频时长：${duration}秒`, ""];
     for (let i = 0; i < timeSlots.length; i += 1) {
         let shot = shots[i].replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "").trim();
         if (track === "S") {

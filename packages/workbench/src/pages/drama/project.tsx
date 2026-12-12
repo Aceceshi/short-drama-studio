@@ -1,3 +1,4 @@
+import { firstPromptPath } from "@infinite-canvas/shared/drama";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -127,7 +128,7 @@ const GATE_STEP_CONFIG: Record<
         validationKind: "d3",
         validationLabel: "重新运行 G8 D3 双轨校验",
         supportsAutofix: true,
-        primaryFiles: ["08-AI制作衔接/镜头1-15秒/视频生成提示词.md"],
+        primaryFiles: [],
     },
 };
 
@@ -284,7 +285,12 @@ export default function DramaProjectPage() {
     );
 
     const focusGateFile = useCallback(
-        (gate: GateId, fileList: DramaProjectFileItem[]) => {
+        (gate: GateId, fileList: DramaProjectFileItem[], track: "S" | "J") => {
+            if (gate === "G8") {
+                const first = firstPromptPath(fileList, track);
+                if (first) void openFile(first.path);
+                return;
+            }
             const preferred = GATE_STEP_CONFIG[gate].primaryFiles;
             for (const candidate of preferred) {
                 if (fileList.some((f) => f.path === candidate)) {
@@ -309,7 +315,7 @@ export default function DramaProjectPage() {
             setRecycleTarget(res.project.activeGate);
             if (res.project.d3Track) setD3Track(res.project.d3Track);
             if (res.project.d3ShotDuration === 15 || res.project.d3ShotDuration === 30) setD3ShotDuration(res.project.d3ShotDuration);
-            focusGateFile(res.project.activeGate, res.files);
+            focusGateFile(res.project.activeGate, res.files, res.project.d3Track ?? "J");
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "加载项目失败" });
         } finally {
@@ -342,7 +348,7 @@ export default function DramaProjectPage() {
         setSelectedGate(gid);
         setRecycleTarget(gid);
         setShowRecycleBox(false);
-        focusGateFile(gid, files);
+        focusGateFile(gid, files, d3Track);
     };
 
     const handleSaveFile = async () => {
@@ -517,7 +523,7 @@ export default function DramaProjectPage() {
             setRecycleTarget(res.project.activeGate);
             setRecycleReason("");
             setShowRecycleBox(false);
-            focusGateFile(res.project.activeGate, res.files);
+            focusGateFile(res.project.activeGate, res.files, res.project.d3Track ?? "J");
             setMessage({ type: "ok", text: `门禁 ${selectedGate} 已${action === "go" ? "放行并进入下一步" : "更新状态"}` });
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "门禁流转被拦截" });
@@ -606,7 +612,7 @@ export default function DramaProjectPage() {
             const loadedPacks: Array<{ packName: string; content: string }> = [];
             for (const pf of packFiles) {
                 const segments = pf.path.split("/");
-                const packName = segments[segments.length - 2] || "镜头1-15秒";
+                const packName = segments[segments.length - 2] || `镜头1-${project.d3ShotDuration ?? 15}秒`;
                 try {
                     const res = await readDramaFile(project.id, pf.path);
                     loadedPacks.push({ packName, content: res.file.content.trim() });
@@ -616,7 +622,7 @@ export default function DramaProjectPage() {
             }
             if (loadedPacks.length === 0) {
                 loadedPacks.push({
-                    packName: "镜头1-15秒",
+                    packName: `镜头1-${project.d3ShotDuration ?? 15}秒`,
                     content: `# ${project.name} D3 分镜提示词\n\n题材：${project.genre}\n梗概：${project.logline}`,
                 });
             }
@@ -725,7 +731,8 @@ export default function DramaProjectPage() {
             const connections: Array<{ id: string; fromNodeId: string; toNodeId: string }> = [];
             const createdScriptEpisodes = new Set<number>();
 
-            const packsPerEp = d3ShotDuration === 30 ? 2 : 4;
+            const duration = loadedPacks[0].packName.endsWith("-30秒") ? 30 : 15;
+            const packsPerEp = duration === 30 ? 2 : 4;
             loadedPacks.forEach((pack, index) => {
                 const epNum = Math.floor(index / packsPerEp) + 1;
                 const shotInEp = (index % packsPerEp) + 1;
@@ -755,6 +762,7 @@ export default function DramaProjectPage() {
                             status: "success",
                             content: epScriptContent,
                             dramaRole: "episode-script",
+                            dramaShotDuration: duration,
                             dramaEpisode: epNum,
                             dramaTrack: d3Track,
                         },
@@ -789,7 +797,7 @@ export default function DramaProjectPage() {
                     metadata: (prevVideo?.metadata as Record<string, unknown>) ?? {
                         status: "idle",
                         prompt: `严格按连线的 D3 分镜提示词与角色、场景参考图生成 ${shotLabel}（${pack.packName}）的连贯视频。`,
-                        seconds: String(d3ShotDuration),
+                        seconds: String(duration),
                     },
                 });
 
@@ -836,7 +844,7 @@ export default function DramaProjectPage() {
         } finally {
             setOpeningCanvas(false);
         }
-    }, [files, navigate, openingCanvas, project]);
+    }, [d3Track, files, navigate, openingCanvas, project]);
 
     const handleNextStep = async () => {
         if (!activeGateRecord || !canClickNextStep) return;

@@ -1,3 +1,4 @@
+import { buildTimeSlots, d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { mkdir, mkdtemp, readdir, rename, rmdir, writeFile } from "node:fs/promises";
 import { requireD3Spend } from "./spend.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
@@ -175,8 +176,10 @@ export async function autofixGateValidation(
 
     if (gate === "G8") {
         const track = options.track === "S" ? "S" : "J";
-        const packRelDir = "08-AI制作衔接/镜头1-15秒";
-        const promptRelPath = `${packRelDir}/视频生成提示词.md`;
+        const first = firstPromptPath(await store.listFiles(projectId), track);
+        if (!first) throw new DramaGateError("TARGET_NOT_FOUND", "当前轨道没有可返修的首个镜头包", 404);
+        const { path: promptRelPath, duration } = first;
+        const packRelDir = path.posix.dirname(promptRelPath);
         const currentText = await readIfExists(store, projectId, promptRelPath);
         const currentVal = await runDramaValidation(projectDir, { kind: "d3", targetPath: packRelDir, track });
         if (currentVal.passed) {
@@ -187,7 +190,10 @@ export async function autofixGateValidation(
         }
         const prompt = [
             "请根据以下 D3 校验器的拦截报告修复提示词 Markdown，使其完全通过 check_d3_package.py 校验。",
-            "关键格式：`# 01｜资产引用`、`# 02｜视觉风格`、`# 03｜禁止项`、`# 04｜分镜`，且 `视频时长：15秒` 必须紧跟在 `# 04｜分镜` 标题下方第一行；只能引用 `@角色_主角.png` 和 `@场景_主场景.png`；每个分镜用 `## 0.0–3.0秒` 格式。",
+            track === "S"
+                ? `保留 Seedance 导演轨结构，在「## 连续镜头指令（${duration}秒）」下按“时间段：画面”逐行输出。`
+                : `依次保留 # 01｜资产引用、# 02｜视觉风格、# 03｜禁止项、# 04｜分镜，分镜标题下一行写“视频时长：${duration}秒”，每个时间段用二级标题。`,
+            `时间段依次为 ${buildTimeSlots(duration).join("、")}。只能引用 @角色_主角.png 和 @场景_主场景.png。`,
             "只输出修复后的完整 Markdown。",
             `\n【校验报告】：\n${JSON.stringify(currentVal.report, null, 2).slice(0, 3000)}`,
             `\n【原提示词】：\n${currentText}`,
@@ -240,10 +246,6 @@ function splitScriptIntoEpisodes(script: string): Array<{ epNum: number; text: s
     return episodes;
 }
 
-function d3TrackSubDir(track: "S" | "J"): string {
-    return track === "S" ? "08-AI制作衔接/轨道S-Seedance" : "08-AI制作衔接/轨道J-长包";
-}
-
 function extractShotText(item: unknown): string {
     if (typeof item === "string") return item.trim();
     if (item && typeof item === "object") {
@@ -257,12 +259,6 @@ function extractShotText(item: unknown): string {
     return "";
 }
 
-function buildTimeSlots(duration: 15 | 30): string[] {
-    return duration === 30
-        ? ["0.0–6.0秒", "6.0–12.0秒", "12.0–18.0秒", "18.0–24.0秒", "24.0–30.0秒"]
-        : ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
-}
-
 function parseStoryboardSections(content: string): Array<{ index: number; epNum: number; duration: 15 | 30; body: string }> {
     const matches = [...content.matchAll(/(?:^|\n)##\s*分镜\s*(\d+)[（(]第\s*(\d+)\s*集\s*[·・]\s*(15|30)\s*秒[）)][^\n]*/g)];
     if (matches.length === 0) return [];
@@ -270,8 +266,8 @@ function parseStoryboardSections(content: string): Array<{ index: number; epNum:
         const start = (m.index ?? 0) + m[0].length;
         const end = i + 1 < matches.length ? (matches[i + 1].index ?? content.length) : content.length;
         return {
-            index: Number(m[1]) || i + 1,
-            epNum: Number(m[2]) || 1,
+            index: Number(m[1]),
+            epNum: Number(m[2]),
             duration: Number(m[3]) === 30 ? 30 : 15,
             body: content.slice(start, end).trim(),
         };
@@ -725,6 +721,15 @@ export async function runGateStep(
         const storyboardSections = parseStoryboardSections(storyboardMd);
         const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
         const episodes = splitScriptIntoEpisodes(script);
+        if (storyboardMd.trim() || project.d3ShotDuration) {
+            const duration = project.d3ShotDuration ?? storyboardSections[0]?.duration;
+            const perEpisode = duration === 30 ? 2 : 4;
+            if (!duration || storyboardSections.length !== episodes.length * perEpisode ||
+                storyboardSections.some((section, i) => !section.body || section.index !== i + 1 ||
+                    section.duration !== duration || section.epNum !== episodes[Math.floor(i / perEpisode)].epNum)) {
+                throw new DramaGateError("INVALID_STORYBOARD", "文字分镜表的镜号、集数、时长或正文不完整，请检查 G7B 产物", 422);
+            }
+        }
         const useModel = Boolean(options.model?.groupId && options.model.model && options.model.scriptId);
         if (!useModel) {
             throw new DramaGateError("MODEL_REQUIRED", "运行 G8 生成分镜提示词前，请先选择文本模型", 400);

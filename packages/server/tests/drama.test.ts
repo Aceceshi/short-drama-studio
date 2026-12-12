@@ -367,7 +367,7 @@ test("Stage 3 D3: separate S and J tracks, media version upgrades, and spend gua
             genre: "都市悬疑",
             logline: "测试 S/J 双轨分离与真实媒体版本追踪。",
         });
-        await store.writeProjectFile(project.id, "04-剧本正文/剧本正文.md", "# 第 1 集\n主角在雨夜发现关键证据。\n");
+        await store.writeProjectFile(project.id, "04-剧本正文/剧本正文.md", "# 第 1 集\n主角在雨夜发现关键证据。\n# 第 2 集\n主角与证人见面。\n");
 
         const legacy = async () => {
             const copy = structuredClone(project);
@@ -392,10 +392,14 @@ test("Stage 3 D3: separate S and J tracks, media version upgrades, and spend gua
             project = structuredClone(initial);
             project.d3ShotDuration = 30;
             await store.saveProject(project);
-            const count = 60 / shotDuration;
+            const perEpisode = 60 / shotDuration;
+            const count = 2 * perEpisode;
             const markers = Array.from({ length: count }, (_, i) => `画面编号${i + 1}`);
             const board = await runGateStep(store, undefined, project.id, "G7B", { model, shotDuration },
-                async () => markers.map((marker, i) => `## 分镜 ${i + 1}\n${marker}`).join("\n"));
+                async prompt => {
+                    const offset = prompt.includes("第 2 集") ? perEpisode : 0;
+                    return markers.slice(offset, offset + perEpisode).map((marker, i) => `## 分镜 ${i + 1}\n${marker}`).join("\n");
+                });
             assert.equal(board.project.d3ShotDuration, shotDuration);
             const table = await store.readProjectFile(project.id, "08-AI制作衔接/文字分镜表.md");
             assert.equal(table.content.split(`· ${shotDuration}秒）`).length - 1, count);
@@ -408,6 +412,9 @@ test("Stage 3 D3: separate S and J tracks, media version upgrades, and spend gua
             await assert.rejects(runGateStep(store, undefined, project.id, "G8", { model }), { code: "D3_SPEND_LOCKED" });
             project.d3SpendAuthorized = true;
             await store.saveProject(project);
+            await store.writeProjectFile(project.id, board.outputFile, table.content.replace("## 分镜 2", "## 分镜 1"));
+            await assert.rejects(runGateStep(store, undefined, project.id, "G8", { model }), { code: "INVALID_STORYBOARD" });
+            await store.writeProjectFile(project.id, board.outputFile, table.content);
             for (const track of ["S", "J"] as const) {
                 let calls = 0;
                 const result = await runGateStep(store, undefined, project.id, "G8", { track, model }, async prompt => {
@@ -417,7 +424,7 @@ test("Stage 3 D3: separate S and J tracks, media version upgrades, and spend gua
                 });
                 assert.equal(calls, count);
                 assert.equal(result.validation?.passed, true, JSON.stringify(result.validation));
-                assert.match(result.summary, /共 60 秒/);
+                assert.match(result.summary, /共 120 秒/);
                 const root = path.posix.dirname(path.posix.dirname(result.outputFile));
                 assert.ok(root.startsWith(`08-AI制作衔接/轨道${track}-`));
                 for (const [i, marker] of markers.entries()) {
