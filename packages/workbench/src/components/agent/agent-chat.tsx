@@ -4,7 +4,7 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { nanoid } from "nanoid";
 import { Textarea } from "@infinite-canvas/plugin-sdk/ui/textarea";
-import { ArrowDownLeft, ArrowUp, ArrowUpRight, ChartPie, Gauge, ImagePlus, Square } from "lucide-react";
+import { ArrowDownLeft, ArrowUp, ArrowUpRight, ChartPie, Gauge, ImagePlus, Sparkles, Square, X } from "lucide-react";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@workbench/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@workbench/components/ai-elements/message";
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
@@ -17,11 +17,14 @@ import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { findGroupModel, useConfigStore } from "@workbench/stores/use-config-store";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { holdChatDraft, useAgentChatStore, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
+import { useAgentSkillStore } from "@workbench/stores/use-agent-skill-store";
 import { createChatSubmission, sendAgentMessage } from "@workbench/services/api/agent-chat";
 import { AgentChatSettings } from "./agent-chat-settings";
 import { AgentChatImages } from "./agent-chat-images";
+import { AgentSkillPicker } from "./agent-skill-picker";
 import { useAgentImages } from "./use-agent-images";
 import "./agent-chat.css";
+import "./agent-skills.css";
 
 const tokenCountFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -32,7 +35,10 @@ const toolLabels: Record<string, string> = {
     canvas_create_text_nodes: "创建文本", canvas_create_generation_flow: "创建生成流程",
     generation_get_status: "查看生成进度", prompts_search: "搜索提示词", assets_list: "查看资产", assets_add: "添加资产",
     canvas_list_references: "查看参考图", canvas_insert_media: "插入素材", canvas_view_image: "查看图片",
+    skill_read: "读取技能", skill_read_file: "读取技能文件",
 };
+
+const EMPTY_SKILL_IDS: string[] = [];
 
 export function AgentChat() {
     const projectId = useMatch("/canvas/:id")!.params.id!;
@@ -44,6 +50,16 @@ export function AgentChat() {
     const storageError = useAgentChatStore((state) => state.storageError);
     const threadLocked = useAgentChatStore((state) => state.receiving.has(threadId) || state.deletions.has(threadId));
     const run = useAgentChatStore((state) => state.run);
+    const allSkills = useAgentSkillStore((state) => state.skills);
+    const selectedSkillIds = useAgentSkillStore((state) => state.selectedSkillIds[projectId] ?? EMPTY_SKILL_IDS);
+    const unselectSkillForChat = useAgentSkillStore((state) => state.unselectSkillForChat);
+    const selectSkillForChat = useAgentSkillStore((state) => state.selectSkillForChat);
+    const clearSelectedSkills = useAgentSkillStore((state) => state.clearSelectedSkills);
+    const selectedSkills = useMemo(() => {
+        const byId = new Map(allSkills.map((skill) => [skill.id, skill]));
+        return selectedSkillIds.map((id) => byId.get(id)).filter((skill): skill is NonNullable<typeof skill> => Boolean(skill));
+    }, [allSkills, selectedSkillIds]);
+    const enabledSkills = useMemo(() => allSkills.filter((skill) => skill.enabled).slice(0, 4), [allSkills]);
     const runningThreadId = useAgentStore((state) => state.runningThreadId);
     const liveItems = useAgentStore((state) => state.liveItems);
     const compacting = useAgentStore((state) => state.compacting);
@@ -55,7 +71,7 @@ export function AgentChat() {
     const pending = useRef<ChatSubmission | undefined>(undefined);
     const [notice, setNotice] = useState<{ threadId?: string; text: string }>();
     const saveError = notice?.threadId === draftThread ? notice?.text : undefined;
-    const hasDraft = Boolean(prompt || images.length || adding);
+    const hasDraft = Boolean(prompt || images.length || selectedSkills.length || adding);
     useLayoutEffect(() => { if (threadId && hasDraft) return holdChatDraft(threadId); }, [threadId, hasDraft]);
     const ready = useAgentChatStore((state) => state.ready);
     const items = runningThreadId === threadId ? liveItems : thread?.items;
@@ -81,15 +97,20 @@ export function AgentChat() {
 
     const send = () => {
         const history = useAgentChatStore.getState();
-        if ((!prompt && !images.length) || busy || adding || !ready || history.run || history.receiving.has(threadId) || history.deletions.has(threadId) || history.activeThreadIds[projectId] !== threadId) return;
+        if ((!prompt && !images.length && !selectedSkills.length) || busy || adding || !ready || history.run || history.receiving.has(threadId) || history.deletions.has(threadId) || history.activeThreadIds[projectId] !== threadId) return;
         const batch = capture();
         if (!batch) return;
         const previous = pending.current;
-        const unchanged = previous?.item.text === prompt && previous.item.images?.length === images.length && images.every((image, index) => image.storageKey === previous.item.images![index].storageKey);
-        const submission = unchanged ? previous : createChatSubmission(projectId, prompt, images, draftThread, previous);
+        const activeSkills = selectedSkills;
+        const unchanged = previous?.item.text === prompt
+            && previous.item.images?.length === images.length
+            && images.every((image, index) => image.storageKey === previous.item.images![index].storageKey)
+            && (previous.item.skills?.length ?? 0) === activeSkills.length
+            && activeSkills.every((skill, index) => skill.id === previous.item.skills?.[index]?.id);
+        const submission = unchanged ? previous : createChatSubmission(projectId, prompt, images, draftThread, previous, activeSkills);
         pending.current = submission;
         setNotice(undefined);
-        void sendAgentMessage(projectId, prompt, { images, submission, signal: batch.signal, onSaved(state) {
+        void sendAgentMessage(projectId, prompt, { images, skills: activeSkills, submission, signal: batch.signal, onSaved(state) {
             if (batch.signal.aborted || pending.current !== submission) return;
             pending.current = undefined;
             if (state === "previous") {
@@ -98,6 +119,7 @@ export function AgentChat() {
             }
             batch.received();
             setPrompt((value) => value === prompt ? "" : value);
+            if (activeSkills.length) clearSelectedSkills(projectId);
             if (state === "advanced") setNotice({ threadId: submission.threadId, text: "消息已保存，对话已有后续内容，本次未再请求回复。" });
         }, onSaveError(error) {
             if (batch.signal.aborted || pending.current !== submission) return;
@@ -116,6 +138,25 @@ export function AgentChat() {
                     <div className="flex w-full flex-col gap-1.5">
                         {starterPrompts.map((text) => <Button key={text} type="button" variant="ghost" className="h-auto justify-center whitespace-normal rounded-xl px-3 py-2 text-center text-sm font-normal hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }} disabled={threadLocked} onClick={() => setPrompt(text)}>{text}</Button>)}
                     </div>
+                    {enabledSkills.length ? (
+                        <div className="mt-2 flex w-full flex-col items-center gap-2">
+                            <span className="text-xs" style={{ color: theme.node.muted }}>快捷调用技能</span>
+                            <div className="flex flex-wrap justify-center gap-1.5">
+                                {enabledSkills.map((skill) => (
+                                    <button
+                                        key={skill.id}
+                                        type="button"
+                                        disabled={threadLocked}
+                                        className="agent-skill-chip cursor-pointer transition hover:opacity-80 disabled:opacity-50"
+                                        onClick={() => selectSkillForChat(projectId, skill.id)}
+                                    >
+                                        <Sparkles className="size-3 shrink-0" />
+                                        <span className="truncate">{skill.name}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    ) : null}
                 </div>
             ) : <Conversation className="min-h-0 flex-1">
                 <ConversationContent className="gap-5 px-5 py-5">
@@ -125,6 +166,16 @@ export function AgentChat() {
                         </Tool>
                     ) : item.role === "user" ? (
                         <Message key={item.id} from="user" className="max-w-[85%]">
+                            {item.skills?.length ? (
+                                <div className="mb-1.5 flex flex-wrap justify-end gap-1">
+                                    {item.skills.map((skill) => (
+                                        <span key={skill.id} className="agent-skill-chip">
+                                            <Sparkles className="size-3 shrink-0" />
+                                            <span className="truncate">{skill.name}</span>
+                                        </span>
+                                    ))}
+                                </div>
+                            ) : null}
                             {item.images?.length ? <AgentChatImages key={`${projectId}:${threadId}`} images={item.images} activePreview={activeImagePreview} /> : null}
                             {item.text ? <MessageContent className="whitespace-pre-wrap break-words leading-7">{item.text}</MessageContent> : null}
                         </Message>
@@ -166,15 +217,35 @@ export function AgentChat() {
                 {imageError || adding ? <p role="status" className="mb-2 text-xs" style={{ color: theme.node.muted }}>{adding ? "正在添加图片…" : imageError}</p> : null}
                 <div className="rounded-2xl border px-3 pb-2 pt-2" style={{ borderColor: theme.node.stroke }} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); } }} onDrop={(event) => { if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); void addImages(Array.from(event.dataTransfer.files)); } }} onPaste={(event) => { const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/")); if (files.length) { event.preventDefault(); event.stopPropagation(); void addImages(files); } }}>
                     {images.length ? <AgentChatImages key={`${projectId}:${threadId}`} images={images} activePreview={activeImagePreview} onRemove={removeImage} removeDisabled={saving} /> : null}
-                    <Textarea className="agent-chat-input" rows={3} readOnly={threadLocked || saving} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="告诉我你想做什么…" aria-label="聊天内容" onKeyDown={(event) => {
+                    {selectedSkills.length ? (
+                        <div className="mb-1.5 flex flex-wrap gap-1.5 px-1">
+                            {selectedSkills.map((skill) => (
+                                <span key={skill.id} className="agent-skill-chip">
+                                    <Sparkles className="size-3 shrink-0" />
+                                    <span className="max-w-[160px] truncate">{skill.name}</span>
+                                    <button
+                                        type="button"
+                                        className="ml-0.5 inline-flex items-center justify-center rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/15"
+                                        aria-label={`移除技能：${skill.name}`}
+                                        disabled={saving}
+                                        onClick={() => unselectSkillForChat(projectId, skill.id)}
+                                    >
+                                        <X className="size-3" />
+                                    </button>
+                                </span>
+                            ))}
+                        </div>
+                    ) : null}
+                    <Textarea className="agent-chat-input" rows={3} readOnly={threadLocked || saving} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={selectedSkills.length ? `描述你想用「${selectedSkills.map((s) => s.name).join("、")}」生成什么…` : "告诉我你想做什么…"} aria-label="聊天内容" onKeyDown={(event) => {
                         if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
                     }} />
                     <div className="mt-2 flex items-center gap-2">
                         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => { void addImages(Array.from(event.target.files!)); event.target.value = ""; }} />
                         <Button type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label="添加参考图" title="添加参考图，也可粘贴或拖入" disabled={busy || threadLocked || adding || !ready || storageError} onClick={() => fileRef.current?.click()}><ImagePlus className="size-4" /></Button>
+                        <AgentSkillPicker disabled={busy || threadLocked || saving} />
                         <AgentChatSettings />
                         <div className="min-w-0 flex-1"><ModelPicker config={config} capability="text" value={config.textModel} onChange={(model) => updateConfig("textModel", model)} className="!min-w-0 !border-0 !px-1 !shadow-none" /></div>
-                        <Button key={actionKey} type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label={saving ? "取消发送" : localRun ? "停止回复" : saveError && pending.current ? "重试发送" : "发送消息"} disabled={!localRun && (busy || (!prompt && !images.length) || adding || !ready || threadLocked)} onClick={localRun ? () => {
+                        <Button key={actionKey} type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label={saving ? "取消发送" : localRun ? "停止回复" : saveError && pending.current ? "重试发送" : "发送消息"} disabled={!localRun && (busy || (!prompt && !images.length && !selectedSkills.length) || adding || !ready || threadLocked)} onClick={localRun ? () => {
                             const history = useAgentChatStore.getState();
                             if (history.run === localRun && history.activeThreadIds[projectId] === threadId && useAgentStore.getState().canvasContext?.snapshot.projectId === projectId) localRun.controller.abort();
                         } : send}>{localRun ? <Square className="size-4" /> : <ArrowUp className="size-4" />}</Button>

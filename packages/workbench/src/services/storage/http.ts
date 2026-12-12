@@ -168,6 +168,7 @@ export function createHttpStorage(): StorageAdapter {
         preferences,
         images: collection("images"), previews: collection("previews"), media: collection("media"),
         agentRecords: collection("agentRecords"),
+        skills: collection("skills"),
         imageRecords: collection("imageRecords"), videoRecords: collection("videoRecords"), audioRecords: collection("audioRecords"),
         chats: {
             ...collection("chats"),

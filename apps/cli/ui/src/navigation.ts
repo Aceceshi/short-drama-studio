@@ -1,6 +1,11 @@
-import { FileText, Images, Maximize2, MessageSquare } from "lucide-react";
+import { Clapperboard, FileText, Images, Maximize2, MessageSquare } from "lucide-react";
 
 export const navigationTools = [
+    {
+        slug: "drama",
+        label: "短剧",
+        icon: Clapperboard,
+    },
     {
         slug: "canvas",
         label: "画布",

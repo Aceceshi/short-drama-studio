@@ -1,0 +1,98 @@
+export type DramaSourceMode = "original" | "novel" | "script" | "video";
+
+export type DramaTier = "1min" | "2min";
+
+export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G8";
+
+export type GateStatus = "LOCKED" | "IN_PROGRESS" | "GO" | "RECYCLE" | "ESCALATED" | "SKIPPED";
+
+export type ValidationKind = "g4" | "delivery" | "d3";
+
+export interface GateRecord {
+    id: GateId;
+    label: string;
+    phase: string;
+    status: GateStatus;
+    recycleCount: number;
+    executed: boolean;
+    validationPassed?: boolean;
+    updatedAt: string;
+    note?: string;
+}
+
+export interface RecycleTicket {
+    id: string;
+    fromGate: GateId;
+    targetGate: GateId;
+    category: string;
+    reason: string;
+    createdAt: string;
+}
+
+export interface ValidationRunSummary {
+    id: string;
+    kind: ValidationKind;
+    targetPath: string;
+    exitCode: number;
+    passed: boolean;
+    executedAt: string;
+    command: string;
+    report: unknown;
+    stdout: string;
+    stderr: string;
+}
+
+export interface DramaProjectState {
+    id: string;
+    name: string;
+    sourceMode: DramaSourceMode;
+    tier: DramaTier;
+    genre: string;
+    logline: string;
+    canonVersion: string;
+    activeGate: GateId;
+    upstreamReadOnly: boolean;
+    d3Enabled: boolean;
+    d3SpendAuthorized: boolean;
+    totalRecycleCount: number;
+    gates: Record<GateId, GateRecord>;
+    recycleTickets: RecycleTicket[];
+    lastValidation?: ValidationRunSummary;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface DramaProjectFileItem {
+    path: string;
+    name: string;
+    directory: string;
+    readOnly: boolean;
+    size: number;
+    updatedAt: string;
+}
+
+export interface CreateDramaProjectInput {
+    name: string;
+    sourceMode: DramaSourceMode;
+    tier?: DramaTier;
+    genre?: string;
+    logline?: string;
+    sourceText?: string;
+}
+
+export interface AvailableTextModel {
+    channelId: string;
+    channelName: string;
+    groupId: string;
+    groupName: string;
+    model: string;
+    scriptId: string;
+}
+
+export interface GateTransitionInput {
+    action: "start" | "go" | "recycle" | "unfreeze";
+    note?: string;
+    targetGate?: GateId;
+    category?: string;
+    approver?: string;
+}

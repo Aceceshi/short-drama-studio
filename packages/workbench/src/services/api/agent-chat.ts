@@ -5,26 +5,37 @@ import { PluginError } from "@infinite-canvas/shared/plugins";
 
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
-import { agentHistoryReady, confirmChatSubmission, useAgentChatStore, type AgentChatImage, type AgentChatItem, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
+import { agentHistoryReady, confirmChatSubmission, useAgentChatStore, type AgentChatImage, type AgentChatItem, type AgentChatSkillRef, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
+import { ensureAgentSkillsLoaded, useAgentSkillStore } from "@workbench/stores/use-agent-skill-store";
 import { channelWrites, resolveModelRequestConfig, useConfigStore } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createCanvasTools } from "@workbench/lib/agent/canvas-tools";
+import { buildSkillsSystemPrompt } from "@workbench/lib/agent/skill-tools";
+import type { AgentSkill } from "@workbench/lib/agent/skill-parser";
 import { runModelCall } from "./model-plugin";
 import type { TextAgentResult } from "./text-agent";
 
 const instructions = "你是无限画布助手。先用 canvas_get_state 读取精简概览，需要完整内容时用 canvas_get_nodes 按 ID 查询；选中内容用 selectedOnly，批量修改用 canvas_apply_ops。写操作只返回本次变化，无需每次再读取全图。用 canvas_list_models 查询模型，不猜模型名；生成统一用 canvas_create_generation_flow，autoRun=true 提交生成，false 只创建流程。只操作当前项目，尊重节点原始内容与图片比例。需要分组时用 canvas_apply_ops 的 group_nodes 创建真实组，不要用文本标题代替；成员用 set_group_members 调整，ungroup_nodes 解散。移动组会带动成员，删除组会保留成员。用户上传的参考图可以直接查看；将原图或「我的素材」放入画布时用 canvas_insert_media（参考图传 storageKey，素材传 assetId），不要重画、编造图片地址或编码。需要早先的参考图时用 canvas_list_references；要判断图片内容或生成结果时用 canvas_view_image；插入后返回的节点 ID 可以用于生成流程的 referenceNodeIds。生成任务提交后使用 generation_get_status 查询结果，不要把已提交说成已完成。工具失败或操作中断后先确认画布实际状态，不重复提交付费生成。不要向用户暴露密钥、内部错误或工具的原始响应。使用中文回答。";
 
-type AgentMessageOptions = { images?: AgentChatImage[]; compact?: boolean; submission?: ChatSubmission; signal?: AbortSignal; onSaved?: (state: "current" | "advanced" | "previous") => void; onSaveError?: (error: unknown) => void };
+type AgentMessageOptions = { images?: AgentChatImage[]; skills?: AgentSkill[]; compact?: boolean; submission?: ChatSubmission; signal?: AbortSignal; onSaved?: (state: "current" | "advanced" | "previous") => void; onSaveError?: (error: unknown) => void };
 
-export function createChatSubmission(projectId: string, prompt: string, images?: AgentChatImage[], reservedThread?: string, previous?: ChatSubmission): ChatSubmission {
+function formatSkillPrefixedPrompt(prompt: string, skills?: readonly AgentChatSkillRef[]) {
+    if (!skills?.length) return prompt;
+    const names = skills.map((skill) => skill.name).join("、");
+    return prompt ? `【使用技能：${names}】\n${prompt}` : `请使用技能「${names}」为当前画布执行生成。`;
+}
+
+export function createChatSubmission(projectId: string, prompt: string, images?: AgentChatImage[], reservedThread?: string, previous?: ChatSubmission, skills?: readonly AgentChatSkillRef[]): ChatSubmission {
     const selected = useAgentChatStore.getState().activeThreadIds[projectId];
+    const skillRefs = skills?.length ? skills.map(({ id, name }) => ({ id, name })) : undefined;
+    const modelPrompt = formatSkillPrefixedPrompt(prompt, skillRefs);
     return {
-        projectId, selected, threadId: selected ?? reservedThread ?? nanoid(), item: { id: previous?.item.id ?? nanoid(), role: "user", text: prompt, images: images?.map((image) => ({ ...image })) },
+        projectId, selected, threadId: selected ?? reservedThread ?? nanoid(), item: { id: previous?.item.id ?? nanoid(), role: "user", text: prompt, images: images?.map((image) => ({ ...image })), ...(skillRefs ? { skills: skillRefs } : {}) },
         previous: previous?.item, base: previous?.write?.before,
         message: { role: "user", content: images?.length ? [
-            { type: "text", text: formatChatImagePrompt(prompt, images) },
+            { type: "text", text: formatChatImagePrompt(modelPrompt, images) },
             ...images.map((image) => ({ type: "file" as const, data: image.storageKey, mediaType: image.mimeType })),
-        ] : prompt },
+        ] : modelPrompt },
     };
 }
 
@@ -40,9 +51,9 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
     const context = agent.canvasContext;
     const history = useAgentChatStore.getState();
     const selected = history.activeThreadIds[projectId];
-    if ((!prompt && !options.images?.length && !options.compact) || history.run || agent.runningThreadId || history.receiving.has(selected) || history.deletions.has(selected) || !useCanvasStore.getState().openProject(projectId)) return;
+    if ((!prompt && !options.images?.length && !options.skills?.length && !options.compact) || history.run || agent.runningThreadId || history.receiving.has(selected) || history.deletions.has(selected) || !useCanvasStore.getState().openProject(projectId)) return;
     if (!context || context.snapshot.projectId !== projectId || context.signal.aborted || options.signal?.aborted) return;
-    const submission = options.compact ? undefined : options.submission ?? createChatSubmission(projectId, prompt, options.images);
+    const submission = options.compact ? undefined : options.submission ?? createChatSubmission(projectId, prompt, options.images, undefined, undefined, options.skills);
     if (submission && (submission.started || submission.projectId !== projectId || submission.selected !== selected)) return;
     const controller = new AbortController();
     let finish!: () => void;
@@ -61,7 +72,7 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
     });
     agent.setAgentState({ controller });
     try {
-        await Promise.all([agentHistoryReady, callScriptsReady]);
+        await Promise.all([agentHistoryReady, callScriptsReady, ensureAgentSkillsLoaded()]);
         controller.signal.throwIfAborted();
         const current = useAgentChatStore.getState();
         if (!useCanvasStore.getState().openProject(projectId) || current.activeThreadIds[projectId] !== selected) return;
@@ -125,12 +136,20 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
         const requestConfig = resolveModelRequestConfig(config, config.textModel);
         requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
         failureMessage = "本次回复未完成，请稍后重试，或在渠道设置中检查模型与调用方式。";
+        const allSkills = useAgentSkillStore.getState().skills;
+        const selectedSkillIds = new Set(options.skills?.map((skill) => skill.id) ?? []);
+        const selectedSkills = options.skills?.length
+            ? allSkills.filter((skill) => selectedSkillIds.has(skill.id))
+            : [];
+        const enabledSkills = allSkills.filter((skill) => skill.enabled);
+        const skillsPrompt = buildSkillsSystemPrompt(selectedSkills, enabledSkills);
+        const systemContent = [instructions, `当前项目：${projectId}`, config.systemPrompt, skillsPrompt].filter(Boolean).join("\n\n");
         const result = await runModelCall<TextAgentResult>({
             capability: "text",
             script: requestConfig.script,
             config: requestConfig,
             tools: await createCanvasTools(projectId, signal),
-            messages: [{ role: "system", content: `${instructions}\n当前项目：${projectId}\n${config.systemPrompt}` }, ...contextMessages],
+            messages: [{ role: "system", content: systemContent }, ...contextMessages],
             signal,
             contextTokens,
             compactContext: options.compact,

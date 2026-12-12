@@ -69,6 +69,7 @@
     "./components/*": "./src/components/*.tsx",
     "./layouts/*": "./src/layouts/*.tsx",
     "./pages/canvas/project": "./src/pages/canvas/project.tsx",
+    "./pages/drama/project": "./src/pages/drama/project.tsx",
     "./pages/*": "./src/pages/*/index.tsx",
     "./startup/*": "./src/startup/*.ts",
     "./services/*": "./src/services/*.ts",

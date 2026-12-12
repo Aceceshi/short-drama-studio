@@ -1,0 +1,1406 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
+import {
+    AlertTriangle,
+    ArrowLeft,
+    ArrowRight,
+    CheckCircle2,
+    Circle,
+    FileText,
+    Lock,
+    Maximize2,
+    Play,
+    RotateCcw,
+    Save,
+    ShieldAlert,
+    ShieldCheck,
+    Sparkles,
+    Unlock,
+    Upload,
+    Wrench,
+    X,
+} from "lucide-react";
+import {
+    autofixDramaGate,
+    extractDramaSummary,
+    GATE_ORDER,
+    getDramaProject,
+    isGateCompleted,
+    listDramaTextModels,
+    readDramaFile,
+    runDramaGateStep,
+    runDramaValidator,
+    setD3SpendAuthorization,
+    SOURCE_MODE_LABELS,
+    transitionDramaGate,
+    writeDramaFile,
+    type AvailableTextModel,
+    type DramaProjectFileItem,
+    type DramaProjectState,
+    type GateId,
+    type GateRecord,
+    type ValidationKind,
+} from "./api";
+
+const GATE_STEP_CONFIG: Record<
+    GateId,
+    {
+        button: string;
+        desc: string;
+        needsModel: boolean;
+        validationKind?: ValidationKind;
+        validationLabel?: string;
+        supportsAutofix?: boolean;
+        primaryFiles: string[];
+    }
+> = {
+    G1: {
+        button: "AI 生成立项评分与分流卡",
+        desc: "先上传或粘贴原文提炼题材梗概，再生成 01-立项评分与分流卡.md",
+        needsModel: true,
+        primaryFiles: ["01-立项评分与分流卡.md", "00-原始源文本.md"],
+    },
+    G1A: {
+        button: "AI 执行拆书与新旧人名映射",
+        desc: "提取原著核心主线并同步禁用旧名表到 06-Canon圣经与伏笔台账.md",
+        needsModel: true,
+        primaryFiles: ["01A-改编源文本提取与拆书映射.md", "06-Canon圣经与伏笔台账.md"],
+    },
+    G2: {
+        button: "AI 生成方向卡与两版大纲",
+        desc: "输出 A/B 两版方向与前 10 集结构大纲到 02-方向卡与两版大纲.md",
+        needsModel: true,
+        primaryFiles: ["02-方向卡与两版大纲.md"],
+    },
+    G3: {
+        button: "AI 生成 1-10 集故事卡",
+        desc: "按 Canon 设定拆解第 01-10 集逐集钩子与冲突",
+        needsModel: true,
+        primaryFiles: ["03-故事卡/第01-10集故事卡.md"],
+    },
+    G4: {
+        button: "AI 撰写第 1-3 集正文并校验",
+        desc: "按 v2.2 工业格式成稿并自动运行 check_g4_v22.py，通过后方可放行",
+        needsModel: true,
+        validationKind: "g4",
+        validationLabel: "重新运行 G4 正文与旧名防泄露校验",
+        supportsAutofix: true,
+        primaryFiles: ["04-剧本正文/第001-003集.md"],
+    },
+    G5: {
+        button: "AI 执行四视角防和稀泥会诊",
+        desc: "从买量、导演、编剧多视角生成 05-审稿与会诊记录.md",
+        needsModel: true,
+        primaryFiles: ["05-审稿与会诊记录.md"],
+    },
+    G6: {
+        button: "AI 执行 D1 台词精修（自动备份）",
+        desc: "备份原稿后去 AI 腔精修台词并自动复检，通过后方可放行",
+        needsModel: true,
+        validationKind: "g4",
+        validationLabel: "重新运行 G4 复检校验",
+        supportsAutofix: true,
+        primaryFiles: ["04-剧本正文/第001-003集.md"],
+    },
+    G7: {
+        button: "一键打包 07-交付包五件套并校验",
+        desc: "自动清洗内部流程词、生成五件套并运行 check_delivery.py，PASS 后方可放行",
+        needsModel: false,
+        validationKind: "delivery",
+        validationLabel: "重新运行 G7 五件套净化校验",
+        primaryFiles: ["07-交付包/01-故事梗概与亮点.md", "07-交付自检清单.md"],
+    },
+    G8: {
+        button: "AI 生成 D3 提示词包并校验",
+        desc: "锁定上游 01-07 为只读，生成 08-AI制作衔接 提示词包并运行 check_d3_package.py",
+        needsModel: false,
+        validationKind: "d3",
+        validationLabel: "重新运行 G8 D3 双轨校验",
+        supportsAutofix: true,
+        primaryFiles: ["08-AI制作衔接/镜头1-15秒/视频生成提示词.md"],
+    },
+};
+
+interface ParsedIssue {
+    rule: string;
+    location: string;
+    detail: string;
+}
+
+function parseValidationIssues(report: unknown): { blocks: ParsedIssue[]; warnings: ParsedIssue[] } {
+    const blocks: ParsedIssue[] = [];
+    const warnings: ParsedIssue[] = [];
+    if (!report || typeof report !== "object") return { blocks, warnings };
+    const obj = report as Record<string, unknown>;
+
+    const pushList = (rawList: unknown, target: ParsedIssue[]) => {
+        if (!Array.isArray(rawList)) return;
+        for (const item of rawList) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as Record<string, unknown>;
+            const rule = String(rec.rule ?? "CHECK");
+            const locParts: string[] = [];
+            if (rec.ep != null) locParts.push(`第${rec.ep}集`);
+            if (rec.target) locParts.push(String(rec.target));
+            if (rec.line != null) locParts.push(`行${rec.line}`);
+            target.push({
+                rule,
+                location: locParts.join(" · "),
+                detail: String(rec.detail ?? rec.message ?? JSON.stringify(rec)),
+            });
+        }
+    };
+
+    pushList(obj.blocks, blocks);
+    pushList(obj.warnings, warnings);
+
+    // Compatibility with check_delivery.py JSON shape
+    if (Array.isArray(obj.missing_files) && obj.missing_files.length > 0) {
+        blocks.push({
+            rule: "MISSING",
+            location: "07-交付包",
+            detail: `缺失必需交付文件：${obj.missing_files.join("、")}`,
+        });
+    }
+    if (Array.isArray(obj.files)) {
+        for (const f of obj.files) {
+            if (!f || typeof f !== "object") continue;
+            const rec = f as Record<string, unknown>;
+            const hits = Number(rec.forbidden_hits ?? 0);
+            if (hits > 0) {
+                const sample = Array.isArray(rec.hits_sample) ? rec.hits_sample.join("、") : "";
+                blocks.push({
+                    rule: "FORBIDDEN",
+                    location: String(rec.file ?? ""),
+                    detail: `检出 ${hits} 处禁用内部流程词${sample ? `（示例：${sample}）` : ""}`,
+                });
+            }
+        }
+    }
+
+    return { blocks, warnings };
+}
+
+function gateBadgeStyle(rec: GateRecord, selected: boolean): string {
+    const ring = selected ? "ring-2 ring-primary ring-offset-1 ring-offset-background" : "";
+    if (isGateCompleted(rec)) {
+        return `border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ${ring}`;
+    }
+    if (rec.status === "GO") {
+        // Legacy GO record missing execution or validation
+        return `border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 ${ring}`;
+    }
+    switch (rec.status) {
+        case "IN_PROGRESS":
+            return `border-blue-500/60 bg-blue-500/15 text-blue-700 dark:text-blue-300 ${ring}`;
+        case "RECYCLE":
+            return `border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 ${ring}`;
+        case "ESCALATED":
+            return `border-red-500/70 bg-red-500/15 text-red-700 dark:text-red-300 ${ring}`;
+        case "SKIPPED":
+            return `border-border/50 bg-muted/40 text-muted-foreground/60 ${ring}`;
+        default:
+            return `border-border bg-card text-muted-foreground ${ring}`;
+    }
+}
+
+function gateStatusText(rec: GateRecord): string {
+    if (isGateCompleted(rec)) return "已完成";
+    if (rec.status === "GO") return "待补全";
+    switch (rec.status) {
+        case "IN_PROGRESS":
+            return "进行中";
+        case "RECYCLE":
+            return "返工中";
+        case "ESCALATED":
+            return "已冻结";
+        case "SKIPPED":
+            return "跳过";
+        default:
+            return "未解锁";
+    }
+}
+
+export default function DramaProjectPage() {
+    const { projectId = "" } = useParams();
+    const navigate = useNavigate();
+
+    const [project, setProject] = useState<DramaProjectState | null>(null);
+    const [files, setFiles] = useState<DramaProjectFileItem[]>([]);
+    const [selectedGate, setSelectedGate] = useState<GateId>("G1");
+    const [selectedFile, setSelectedFile] = useState<string>("");
+    const [editorContent, setEditorContent] = useState("");
+    const [fileReadOnly, setFileReadOnly] = useState(false);
+    const [dirty, setDirty] = useState(false);
+
+    const [loading, setLoading] = useState(true);
+    const [saving, setSaving] = useState(false);
+    const [validating, setValidating] = useState(false);
+    const [busyGate, setBusyGate] = useState(false);
+    const [runningGateStep, setRunningGateStep] = useState(false);
+    const [autofixing, setAutofixing] = useState(false);
+    const [extracting, setExtracting] = useState(false);
+    const [openingCanvas, setOpeningCanvas] = useState(false);
+    const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+    const [showRecycleBox, setShowRecycleBox] = useState(false);
+    const [recycleReason, setRecycleReason] = useState("");
+    const [recycleTarget, setRecycleTarget] = useState<GateId>("G1");
+    const [unfreezeApprover, setUnfreezeApprover] = useState("总制片");
+    const [d3Track, setD3Track] = useState<"J" | "S">("J");
+
+    const [textModels, setTextModels] = useState<AvailableTextModel[]>([]);
+    const [selectedModelKey, setSelectedModelKey] = useState("");
+    const [extractInput, setExtractInput] = useState("");
+    const [showWarnings, setShowWarnings] = useState(false);
+    const [reportModalOpen, setReportModalOpen] = useState(false);
+
+    const openFile = useCallback(
+        async (filePath: string) => {
+            if (!projectId || !filePath) return;
+            try {
+                const res = await readDramaFile(projectId, filePath);
+                setSelectedFile(res.file.path);
+                setEditorContent(res.file.content);
+                setFileReadOnly(res.file.readOnly);
+                setDirty(false);
+            } catch (err) {
+                setMessage({ type: "err", text: err instanceof Error ? err.message : "读取文件失败" });
+            }
+        },
+        [projectId],
+    );
+
+    const focusGateFile = useCallback(
+        (gate: GateId, fileList: DramaProjectFileItem[]) => {
+            const preferred = GATE_STEP_CONFIG[gate].primaryFiles;
+            for (const candidate of preferred) {
+                if (fileList.some((f) => f.path === candidate)) {
+                    void openFile(candidate);
+                    return;
+                }
+            }
+            if (fileList.length > 0) void openFile(fileList[0].path);
+        },
+        [openFile],
+    );
+
+    const loadProject = useCallback(async () => {
+        if (!projectId) return;
+        setLoading(true);
+        try {
+            const res = await getDramaProject(projectId);
+            setProject(res.project);
+            setFiles(res.files);
+            setSelectedGate(res.project.activeGate);
+            setRecycleTarget(res.project.activeGate);
+            focusGateFile(res.project.activeGate, res.files);
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "加载项目失败" });
+        } finally {
+            setLoading(false);
+        }
+    }, [focusGateFile, projectId]);
+
+    useEffect(() => {
+        void loadProject();
+    }, [loadProject]);
+
+    useEffect(() => {
+        void listDramaTextModels()
+            .then((res) => {
+                setTextModels(res.models);
+                if (res.models.length > 0) {
+                    const first = res.models[0];
+                    setSelectedModelKey(`${first.groupId}::${first.model}::${first.scriptId}`);
+                }
+            })
+            .catch(() => {});
+    }, []);
+
+    const selectedModel = useMemo(
+        () => textModels.find((m) => `${m.groupId}::${m.model}::${m.scriptId}` === selectedModelKey),
+        [selectedModelKey, textModels],
+    );
+
+    const handleSelectGate = (gid: GateId) => {
+        setSelectedGate(gid);
+        setRecycleTarget(gid);
+        setShowRecycleBox(false);
+        focusGateFile(gid, files);
+    };
+
+    const handleSaveFile = async () => {
+        if (!projectId || !selectedFile || fileReadOnly) return;
+        setSaving(true);
+        setMessage(null);
+        try {
+            await writeDramaFile(projectId, selectedFile, editorContent);
+            setDirty(false);
+            setMessage({ type: "ok", text: `已保存 ${selectedFile}` });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "保存失败" });
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleUploadScriptForExtract = async (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        const text = await file.text();
+        setExtractInput(text);
+        setMessage({ type: "ok", text: `已载入 ${file.name}（${text.length} 字符），点击「AI 提炼题材与梗概」即可生成` });
+    };
+
+    const handleExtractSummary = async () => {
+        if (!project) return;
+        if (!selectedModel) {
+            setMessage({ type: "err", text: "请先在右上角「设置 → 渠道」配置一个文本模型" });
+            return;
+        }
+        setExtracting(true);
+        setMessage(null);
+        try {
+            const fallbackPath = files.find((f) => f.path === "00-原始源文本.md")?.path ?? selectedFile;
+            const res = await extractDramaSummary(project.id, {
+                groupId: selectedModel.groupId,
+                model: selectedModel.model,
+                scriptId: selectedModel.scriptId,
+                text: extractInput.trim() || undefined,
+                filePath: extractInput.trim() ? undefined : fallbackPath,
+            });
+            setProject(res.project);
+            setFiles(res.files);
+            setExtractInput("");
+            await openFile("01-立项评分与分流卡.md");
+            setMessage({ type: "ok", text: `AI 提炼完成：题材「${res.summary.genre}」，已同步写入立项卡` });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "AI 提炼失败" });
+        } finally {
+            setExtracting(false);
+        }
+    };
+
+    const handleRunGateStep = async () => {
+        if (!project) return;
+        const cfg = GATE_STEP_CONFIG[selectedGate];
+        if (cfg.needsModel && !selectedModel) {
+            setMessage({ type: "err", text: "请先在右上角「设置 → 渠道」配置一个文本模型" });
+            return;
+        }
+        setRunningGateStep(true);
+        setMessage(null);
+        try {
+            const res = await runDramaGateStep(project.id, selectedGate, {
+                model: selectedModel
+                    ? { groupId: selectedModel.groupId, model: selectedModel.model, scriptId: selectedModel.scriptId }
+                    : undefined,
+                track: selectedGate === "G8" ? d3Track : undefined,
+            });
+            setProject(res.project);
+            setFiles(res.files);
+            await openFile(res.outputFile);
+            setMessage({
+                type: res.validation && !res.validation.passed ? "err" : "ok",
+                text: res.summary,
+            });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : `执行 ${selectedGate} 步骤失败` });
+        } finally {
+            setRunningGateStep(false);
+        }
+    };
+
+    const handleAutofix = async () => {
+        if (!project) return;
+        if (!selectedModel) {
+            setMessage({ type: "err", text: "自动返修需要文本模型，请先在右上角「设置 → 渠道」配置" });
+            return;
+        }
+        setAutofixing(true);
+        setMessage(null);
+        try {
+            const res = await autofixDramaGate(project.id, selectedGate, {
+                model: { groupId: selectedModel.groupId, model: selectedModel.model, scriptId: selectedModel.scriptId },
+                track: selectedGate === "G8" ? d3Track : undefined,
+            });
+            setProject(res.project);
+            setFiles(res.files);
+            await openFile(res.outputFile);
+            setMessage({
+                type: res.validation?.passed ? "ok" : "err",
+                text: res.summary,
+            });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "自动返修失败" });
+        } finally {
+            setAutofixing(false);
+        }
+    };
+
+    const handleRunValidation = async (kind: ValidationKind) => {
+        if (!project) return;
+        setValidating(true);
+        setMessage(null);
+        try {
+            const targetPath =
+                kind === "g4"
+                    ? "04-剧本正文/第001-003集.md"
+                    : kind === "delivery"
+                      ? "07-交付包"
+                      : "08-AI制作衔接";
+            const res = await runDramaValidator(project.id, {
+                kind,
+                targetPath,
+                tier: project.tier,
+                track: kind === "d3" ? d3Track : undefined,
+            });
+            setProject(res.project);
+            setMessage({
+                type: res.validation.passed ? "ok" : "err",
+                text: `${res.validation.command} 退出码 ${res.validation.exitCode}（${res.validation.passed ? "校验通过" : "存在硬拦截，需修复后方可放行"}）`,
+            });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "运行校验脚本失败" });
+        } finally {
+            setValidating(false);
+        }
+    };
+
+    const handleGateAction = async (action: "start" | "go" | "recycle" | "unfreeze") => {
+        if (!project) return;
+        setBusyGate(true);
+        setMessage(null);
+        try {
+            const res = await transitionDramaGate(project.id, selectedGate, {
+                action,
+                note: action === "recycle" || action === "unfreeze" ? recycleReason.trim() || "人工审批处理" : undefined,
+                targetGate: action === "recycle" ? recycleTarget : undefined,
+                approver: action === "unfreeze" ? unfreezeApprover : undefined,
+            });
+            setProject(res.project);
+            setFiles(res.files);
+            setSelectedGate(res.project.activeGate);
+            setRecycleTarget(res.project.activeGate);
+            setRecycleReason("");
+            setShowRecycleBox(false);
+            focusGateFile(res.project.activeGate, res.files);
+            setMessage({ type: "ok", text: `门禁 ${selectedGate} 已${action === "go" ? "放行并进入下一步" : "更新状态"}` });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "门禁流转被拦截" });
+        } finally {
+            setBusyGate(false);
+        }
+    };
+
+    const handleToggleSpendAuth = async () => {
+        if (!project) return;
+        setMessage(null);
+        try {
+            const res = await setD3SpendAuthorization(project.id, !project.d3SpendAuthorized);
+            setProject(res.project);
+            setMessage({
+                type: "ok",
+                text: res.project.d3SpendAuthorized ? "已开启 D3 消费授权开关" : "已锁定 D3 消费授权开关",
+            });
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "切换消费授权失败" });
+        }
+    };
+
+    const activeGateRecord = useMemo(() => (project ? project.gates[selectedGate] : null), [project, selectedGate]);
+    const stepConfig = GATE_STEP_CONFIG[selectedGate];
+
+    const checklist = useMemo(() => {
+        if (!activeGateRecord) return [];
+        const items: Array<{ label: string; done: boolean }> = [
+            { label: `执行 ${activeGateRecord.id}（${activeGateRecord.label}）生成产物`, done: Boolean(activeGateRecord.executed) },
+        ];
+        if (stepConfig.validationKind) {
+            items.push({
+                label: `确定性脚本校验通过（exit=0）`,
+                done: activeGateRecord.validationPassed === true,
+            });
+        }
+        return items;
+    }, [activeGateRecord, stepConfig.validationKind]);
+
+    const allChecklistDone = checklist.length > 0 && checklist.every((item) => item.done);
+
+    const nextGateId = useMemo<GateId | null>(() => {
+        if (!project) return null;
+        const idx = GATE_ORDER.indexOf(selectedGate);
+        for (let i = idx + 1; i < GATE_ORDER.length; i += 1) {
+            const candidate = GATE_ORDER[i];
+            if (project.gates[candidate].status === "SKIPPED") continue;
+            return candidate;
+        }
+        return null;
+    }, [project, selectedGate]);
+
+    const canClickNextStep =
+        activeGateRecord != null &&
+        activeGateRecord.status !== "LOCKED" &&
+        activeGateRecord.status !== "SKIPPED" &&
+        activeGateRecord.status !== "ESCALATED" &&
+        allChecklistDone;
+
+    const handleOpenD3Canvas = useCallback(async () => {
+        if (!project || openingCanvas) return;
+        setOpeningCanvas(true);
+        setMessage(null);
+        try {
+            const store = useCanvasStore.getState();
+            if (!store.hydrated) {
+                await store.load();
+            }
+
+            // Collect all generated D3 lens pack prompt files sorted by lens number
+            const packFiles = files
+                .filter((f) => /^08-AI制作衔接\/镜头\d+-[^/]+\/视频生成提示词\.md$/.test(f.path))
+                .sort((a, b) => {
+                    const numA = Number(a.path.match(/镜头(\d+)-/)?.[1] ?? 0);
+                    const numB = Number(b.path.match(/镜头(\d+)-/)?.[1] ?? 0);
+                    return numA - numB;
+                });
+
+            const loadedPacks: Array<{ packName: string; content: string }> = [];
+            for (const pf of packFiles) {
+                const packName = pf.path.split("/")[1] || "镜头1-15秒";
+                try {
+                    const res = await readDramaFile(project.id, pf.path);
+                    loadedPacks.push({ packName, content: res.file.content.trim() });
+                } catch {
+                    // ignore unreadable file
+                }
+            }
+            if (loadedPacks.length === 0) {
+                loadedPacks.push({
+                    packName: "镜头1-15秒",
+                    content: `# ${project.name} D3 分镜提示词\n\n题材：${project.genre}\n梗概：${project.logline}`,
+                });
+            }
+
+            const firstStyleMatch = loadedPacks[0].content.match(/#\s*02｜视觉风格\s*\n([\s\S]*?)(?=\n#\s*03|$)/);
+            const visualStyle = firstStyleMatch?.[1]?.trim() || "9:16 竖屏电影质感，写实影视布光，浅景深";
+
+            // Extract unique @asset.png references across all lens packs for Column 1
+            const assetMap = new Map<string, string>();
+            for (const pack of loadedPacks) {
+                const refLines = pack.content.match(/^-\s*@([^\s：:]+)[：:]?(.*)$/gm) ?? [];
+                for (const line of refLines) {
+                    const m = line.match(/^-\s*@([^\s：:]+)[：:]?\s*(.*)$/);
+                    if (m && m[1] && !assetMap.has(m[1])) {
+                        assetMap.set(m[1], m[2]?.trim() || m[1]);
+                    }
+                }
+            }
+            if (assetMap.size === 0) {
+                assetMap.set("角色_主角.png", "主角形象参考");
+                assetMap.set("场景_主场景.png", "主场景空间参考");
+            }
+
+            const canvasTitle = `【短剧】${project.name} · D3-4`;
+            const existing = useCanvasStore.getState().projects.find((item) => item.title === canvasTitle);
+            const existingById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
+
+            // Column X coordinates: Col 1 Assets -> Col 2 Storyboard Prompts -> Col 3 Videos
+            const COL_ASSET_X = 60;
+            const COL_PROMPT_X = 420;
+            const COL_VIDEO_X = 880;
+            const TOP_Y = 60;
+            const ASSET_W = 280;
+            const ASSET_H = 240;
+            const ASSET_GAP = 50;
+            const PROMPT_W = 380;
+            const VIDEO_W = 320;
+            const ROW_H = 360;
+            const ROW_GAP = 60;
+
+            const nodes: Array<{
+                id: string;
+                type: CanvasNodeType;
+                title: string;
+                position: { x: number; y: number };
+                width: number;
+                height: number;
+                metadata: Record<string, unknown>;
+            }> = [];
+
+            const assetNodeIds: string[] = [];
+            let assetIdx = 0;
+            for (const [assetFile, assetDesc] of assetMap.entries()) {
+                // Keep stable IDs for the first two default assets so previously generated images are preserved
+                const nodeId =
+                    assetFile === "角色_主角.png"
+                        ? "drama-asset-char-1"
+                        : assetFile === "场景_主场景.png"
+                          ? "drama-asset-scene-1"
+                          : `drama-asset-${assetIdx + 1}`;
+                const prev = existingById.get(nodeId);
+                assetNodeIds.push(nodeId);
+                nodes.push({
+                    id: nodeId,
+                    type: CanvasNodeType.Image,
+                    title: `资产图：@${assetFile}`,
+                    position: { x: COL_ASSET_X, y: TOP_Y + assetIdx * (ASSET_H + ASSET_GAP) },
+                    width: prev?.width ?? ASSET_W,
+                    height: prev?.height ?? ASSET_H,
+                    metadata: (prev?.metadata as Record<string, unknown>) ?? {
+                        status: "idle",
+                        prompt: `【${assetDesc} / 9:16 竖屏设定图】${project.name}（${project.genre}）。${visualStyle}`,
+                        size: "9:16",
+                    },
+                });
+                assetIdx += 1;
+            }
+
+            const connections: Array<{ id: string; fromNodeId: string; toNodeId: string }> = [];
+
+            loadedPacks.forEach((pack, index) => {
+                const epNum = Math.floor(index / 4) + 1;
+                const shotInEp = (index % 4) + 1;
+                const shotLabel = `镜头${epNum}-${shotInEp}`;
+                const y = TOP_Y + index * (ROW_H + ROW_GAP);
+                const promptNodeId = `drama-d3-prompt-${index + 1}`;
+                const videoNodeId = `drama-d3-video-${index + 1}`;
+                const prevVideo = existingById.get(videoNodeId);
+
+                // Column 2: Storyboard Prompt Card
+                nodes.push({
+                    id: promptNodeId,
+                    type: CanvasNodeType.Text,
+                    title: `${shotLabel} · 分镜提示词`,
+                    position: { x: COL_PROMPT_X, y },
+                    width: PROMPT_W,
+                    height: ROW_H,
+                    metadata: {
+                        status: "success",
+                        content: pack.content,
+                    },
+                });
+
+                // Column 3: Video Generation Node (aligned on the same row as its prompt)
+                nodes.push({
+                    id: videoNodeId,
+                    type: CanvasNodeType.Video,
+                    title: `${shotLabel} · 视频`,
+                    position: { x: COL_VIDEO_X, y },
+                    width: prevVideo?.width ?? VIDEO_W,
+                    height: prevVideo?.height ?? ROW_H,
+                    metadata: (prevVideo?.metadata as Record<string, unknown>) ?? {
+                        status: "idle",
+                        prompt: `严格按连线的 D3 分镜提示词与角色、场景参考图生成 ${shotLabel}（${pack.packName}）的连贯视频。`,
+                        seconds: "15",
+                    },
+                });
+
+                for (let aIdx = 0; aIdx < assetNodeIds.length; aIdx += 1) {
+                    connections.push({
+                        id: `conn-asset-${aIdx + 1}-video-${index + 1}`,
+                        fromNodeId: assetNodeIds[aIdx],
+                        toNodeId: videoNodeId,
+                    });
+                }
+                connections.push({
+                    id: `conn-prompt-video-${index + 1}`,
+                    fromNodeId: promptNodeId,
+                    toNodeId: videoNodeId,
+                });
+            });
+
+            if (existing) {
+                useCanvasStore.getState().updateProject(existing.id, { nodes, connections });
+                await useCanvasStore.getState().flush(existing.id);
+                navigate(`/canvas/${existing.id}`);
+                return;
+            }
+
+            const newCanvasId = useCanvasStore.getState().importProject({
+                title: canvasTitle,
+                nodes,
+                connections,
+            });
+
+            await useCanvasStore.getState().flush(newCanvasId);
+            navigate(`/canvas/${newCanvasId}`);
+        } catch (err) {
+            setMessage({ type: "err", text: err instanceof Error ? err.message : "自动创建画布项目失败" });
+        } finally {
+            setOpeningCanvas(false);
+        }
+    }, [files, navigate, openingCanvas, project]);
+
+    const handleNextStep = async () => {
+        if (!activeGateRecord || !canClickNextStep) return;
+        if (activeGateRecord.status === "IN_PROGRESS" || activeGateRecord.status === "RECYCLE") {
+            await handleGateAction("go");
+            return;
+        }
+        if (nextGateId) {
+            handleSelectGate(nextGateId);
+            return;
+        }
+        await handleOpenD3Canvas();
+    };
+
+    const showD3HeaderControls = project != null && (project.gates.G7.status === "GO" || selectedGate === "G8");
+    const showValidationReportForGate =
+        project?.lastValidation != null &&
+        stepConfig.validationKind != null &&
+        project.lastValidation.kind === stepConfig.validationKind;
+    const parsedValidation = useMemo(
+        () => parseValidationIssues(project?.lastValidation?.report),
+        [project?.lastValidation?.report],
+    );
+
+    if (loading && !project) {
+        return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">正在载入工作台...</div>;
+    }
+
+    if (!project) {
+        return (
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+                <p>未能加载短剧项目</p>
+                <button
+                    type="button"
+                    onClick={() => navigate("/drama")}
+                    className="rounded-md border border-border px-3 py-1.5 text-foreground hover:bg-accent"
+                >
+                    返回短剧大厅
+                </button>
+            </div>
+        );
+    }
+
+    return (
+        <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+            {/* 顶部项目头与 9 道门禁进度条 */}
+            <div className="flex flex-col gap-3 border-b border-border bg-card/60 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            onClick={() => navigate("/drama")}
+                            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-foreground hover:bg-accent"
+                        >
+                            <ArrowLeft className="h-3.5 w-3.5" />
+                            <span>大厅</span>
+                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h1 className="text-sm font-semibold text-foreground">{project.name}</h1>
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                                {SOURCE_MODE_LABELS[project.sourceMode]} · {project.tier}
+                            </span>
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                                题材：{project.genre}
+                            </span>
+                            {project.upstreamReadOnly && (
+                                <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[11px] text-blue-600 dark:text-blue-400">
+                                    <Lock className="h-3 w-3" />
+                                    01-07 上游只读锁
+                                </span>
+                            )}
+                        </div>
+                    </div>
+
+                    {showD3HeaderControls && (
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => void handleToggleSpendAuth()}
+                                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                                    project.d3SpendAuthorized
+                                        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : "border-border bg-background text-muted-foreground hover:bg-accent"
+                                }`}
+                            >
+                                {project.d3SpendAuthorized ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                                <span>{project.d3SpendAuthorized ? "D3 消费已授权" : "D3 消费已锁定"}</span>
+                            </button>
+                            <button
+                                type="button"
+                                disabled={openingCanvas}
+                                onClick={() => void handleOpenD3Canvas()}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                            >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                                <span>{openingCanvas ? "正在初始化画布..." : "进入无限画布 (D3-4)"}</span>
+                            </button>
+                        </div>
+                    )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-9">
+                    {GATE_ORDER.map((gid) => {
+                        const rec = project.gates[gid];
+                        const completed = isGateCompleted(rec);
+                        return (
+                            <button
+                                key={gid}
+                                type="button"
+                                onClick={() => handleSelectGate(gid)}
+                                className={`flex flex-col rounded-md border px-2 py-1.5 text-left transition ${gateBadgeStyle(
+                                    rec,
+                                    selectedGate === gid,
+                                )}`}
+                            >
+                                <div className="flex items-center justify-between text-[11px] font-semibold">
+                                    <span className="inline-flex items-center gap-1">
+                                        {completed && <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />}
+                                        <span>{gid}</span>
+                                    </span>
+                                    <span className="text-[10px] opacity-85">{gateStatusText(rec)}</span>
+                                </div>
+                                <div className="mt-0.5 truncate text-[10px] opacity-85">{rec.label}</div>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {message && (
+                    <div
+                        className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-xs ${
+                            message.type === "ok"
+                                ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                : "border border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
+                        }`}
+                    >
+                        {message.type === "ok" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{message.text}</span>
+                    </div>
+                )}
+            </div>
+
+            {/* 三栏工作区：左目录树 / 中 Markdown 单正本 / 右当前步骤专属操作 */}
+            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_1fr_380px]">
+                <aside className="flex min-h-0 flex-col border-r border-border bg-card/30">
+                    <div className="border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground">
+                        项目单正本 ({files.length})
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-2">
+                        {files.map((item) => (
+                            <button
+                                key={item.path}
+                                type="button"
+                                onClick={() => void openFile(item.path)}
+                                className={`mb-1 flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs ${
+                                    selectedFile === item.path
+                                        ? "bg-accent font-medium text-foreground"
+                                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                                }`}
+                            >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{item.path}</span>
+                                </span>
+                                {item.readOnly && <Lock className="h-3 w-3 shrink-0 text-blue-500" />}
+                            </button>
+                        ))}
+                    </div>
+                </aside>
+
+                <main className="flex min-h-0 flex-col border-r border-border">
+                    <div className="flex items-center justify-between border-b border-border px-4 py-2">
+                        <div className="flex items-center gap-2 text-xs text-foreground">
+                            <span className="font-medium">{selectedFile || "请选择左侧文件"}</span>
+                            {dirty && <span className="text-amber-500">● 未保存</span>}
+                            {fileReadOnly && (
+                                <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[11px] text-blue-600 dark:text-blue-400">
+                                    D3 物理只读锁定
+                                </span>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            disabled={!selectedFile || fileReadOnly || !dirty || saving}
+                            onClick={() => void handleSaveFile()}
+                            className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                        >
+                            <Save className="h-3.5 w-3.5" />
+                            <span>{saving ? "保存中..." : "保存"}</span>
+                        </button>
+                    </div>
+                    <textarea
+                        value={editorContent}
+                        readOnly={fileReadOnly}
+                        onChange={(e) => {
+                            setEditorContent(e.target.value);
+                            setDirty(true);
+                        }}
+                        className="min-h-0 flex-1 resize-none bg-background p-4 font-mono text-xs leading-6 text-foreground outline-none"
+                        placeholder="选择左侧 Markdown 文件查看或编辑..."
+                    />
+                </main>
+
+                {/* 右侧：仅显示当前选中步骤所需操作 */}
+                <aside className="flex min-h-0 flex-col gap-3.5 overflow-y-auto bg-card/20 p-4">
+                    {activeGateRecord && (
+                        <section className="rounded-lg border border-border bg-card p-3.5">
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-xs font-semibold text-foreground">
+                                    {activeGateRecord.id} · {activeGateRecord.label}
+                                </h2>
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    {activeGateRecord.phase} · {activeGateRecord.status}
+                                </span>
+                            </div>
+
+                            {/* 仅在需要模型的步骤展示文本模型选择器 */}
+                            {(stepConfig.needsModel || selectedGate === "G8") && (
+                                <div className="mt-3">
+                                    {textModels.length > 0 ? (
+                                        <select
+                                            value={selectedModelKey}
+                                            onChange={(e) => setSelectedModelKey(e.target.value)}
+                                            className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+                                        >
+                                            {textModels.map((m) => {
+                                                const key = `${m.groupId}::${m.model}::${m.scriptId}`;
+                                                return (
+                                                    <option key={key} value={key}>
+                                                        模型：{m.channelName} / {m.model}
+                                                    </option>
+                                                );
+                                            })}
+                                        </select>
+                                    ) : (
+                                        <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                            请先在右上角「设置 → 渠道」添加一个文本模型。
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* 仅 G1 显示发剧本提炼入口 */}
+                            {selectedGate === "G1" && activeGateRecord.status !== "LOCKED" && (
+                                <div className="mt-3 rounded-md border border-border bg-background/60 p-2.5">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-medium text-foreground">导入剧本并提炼题材梗概</span>
+                                        <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent">
+                                            <Upload className="h-3 w-3" />
+                                            <span>上传 .txt/.md</span>
+                                            <input
+                                                type="file"
+                                                accept=".txt,.md,.markdown,text/plain,text/markdown"
+                                                onChange={(e) => void handleUploadScriptForExtract(e)}
+                                                className="hidden"
+                                            />
+                                        </label>
+                                    </div>
+                                    <textarea
+                                        rows={2}
+                                        value={extractInput}
+                                        onChange={(e) => setExtractInput(e.target.value)}
+                                        placeholder="粘贴原文（留空自动读取 00-原始源文本.md）..."
+                                        className="mt-2 w-full resize-none rounded border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={extracting || !selectedModel}
+                                        onClick={() => void handleExtractSummary()}
+                                        className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-40"
+                                    >
+                                        <Sparkles className="h-3.5 w-3.5" />
+                                        <span>{extracting ? "AI 提炼中..." : "AI 提炼题材与梗概"}</span>
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* G8 轨道选择 */}
+                            {selectedGate === "G8" && activeGateRecord.status !== "LOCKED" && (
+                                <div className="mt-3 flex items-center gap-2 text-xs">
+                                    <span className="text-muted-foreground">制作轨道</span>
+                                    <select
+                                        value={d3Track}
+                                        onChange={(e) => setD3Track(e.target.value as "J" | "S")}
+                                        className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
+                                    >
+                                        <option value="J">轨道 J（即梦 / LibTV）</option>
+                                        <option value="S">轨道 S（Seedance 2.0）</option>
+                                    </select>
+                                </div>
+                            )}
+
+                            {/* 本步骤核心执行按钮 */}
+                            {activeGateRecord.status === "LOCKED" ? (
+                                <div className="mt-3 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                                    {selectedGate === "G8" && project.gates.G7.status === "GO" ? (
+                                        <div className="flex flex-col gap-2">
+                                            <span>G7 已放行，启动 G8 后将锁定 01-07 为物理只读并开启 D3 制作。</span>
+                                            <button
+                                                type="button"
+                                                disabled={busyGate}
+                                                onClick={() => void handleGateAction("start")}
+                                                className="inline-flex items-center justify-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                                            >
+                                                <Play className="h-3.5 w-3.5" />
+                                                <span>启动 D3 制作阶段 (G8)</span>
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <span>前置门禁尚未放行，当前步骤已硬锁。请先完成前置步骤。</span>
+                                    )}
+                                </div>
+                            ) : activeGateRecord.status === "SKIPPED" ? (
+                                <div className="mt-3 rounded-md border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                                    原创立项项目无需执行 G1A 拆书，已自动跳过。
+                                </div>
+                            ) : activeGateRecord.status === "ESCALATED" ? (
+                                <div className="mt-3 flex flex-col gap-2 rounded-md border border-red-500/40 bg-red-500/5 p-2.5">
+                                    <div className="text-xs font-medium text-red-600 dark:text-red-400">
+                                        已触发双轨升级冻结（ESCALATED），需人工审批解冻
+                                    </div>
+                                    <input
+                                        type="text"
+                                        value={unfreezeApprover}
+                                        onChange={(e) => setUnfreezeApprover(e.target.value)}
+                                        placeholder="审批人"
+                                        className="rounded border border-border bg-background px-2 py-1 text-xs"
+                                    />
+                                    <input
+                                        type="text"
+                                        value={recycleReason}
+                                        onChange={(e) => setRecycleReason(e.target.value)}
+                                        placeholder="填写解冻说明..."
+                                        className="rounded border border-border bg-background px-2 py-1 text-xs"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={busyGate}
+                                        onClick={() => void handleGateAction("unfreeze")}
+                                        className="inline-flex items-center justify-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                                    >
+                                        <Unlock className="h-3.5 w-3.5" />
+                                        <span>人工审批解冻</span>
+                                    </button>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="mt-3 rounded-md border border-primary/30 bg-primary/5 p-2.5">
+                                        <p className="text-[11px] text-muted-foreground">{stepConfig.desc}</p>
+                                        <button
+                                            type="button"
+                                            disabled={runningGateStep || (stepConfig.needsModel && !selectedModel)}
+                                            onClick={() => void handleRunGateStep()}
+                                            className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                                        >
+                                            <Sparkles className="h-3.5 w-3.5" />
+                                            <span>{runningGateStep ? `正在执行 ${selectedGate}...` : stepConfig.button}</span>
+                                        </button>
+
+                                        {stepConfig.validationKind && activeGateRecord.executed && (
+                                            <div className="mt-2 flex flex-col gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    disabled={validating}
+                                                    onClick={() => void handleRunValidation(stepConfig.validationKind!)}
+                                                    className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-xs text-foreground hover:bg-accent disabled:opacity-40"
+                                                >
+                                                    {validating ? "校验中..." : stepConfig.validationLabel}
+                                                </button>
+                                                {stepConfig.supportsAutofix &&
+                                                    activeGateRecord.executed &&
+                                                    activeGateRecord.validationPassed === false && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={autofixing || !selectedModel}
+                                                            onClick={() => void handleAutofix()}
+                                                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-40"
+                                                        >
+                                                            <Wrench className="h-3.5 w-3.5" />
+                                                            <span>
+                                                                {autofixing ? "AI 正在按校验报告返修..." : "按校验报告 AI 一键自动返修"}
+                                                            </span>
+                                                        </button>
+                                                    )}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* 本步骤准出清单（全部完成后才能放行进入下一步） */}
+                                    <div className="mt-3 rounded-md border border-border bg-background/60 p-2.5">
+                                        <div className="text-[11px] font-medium text-foreground">进入下一步前必完成项</div>
+                                        <div className="mt-1.5 flex flex-col gap-1.5">
+                                            {checklist.map((item) => (
+                                                <div key={item.label} className="flex items-center gap-1.5 text-[11px]">
+                                                    {item.done ? (
+                                                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                                    ) : (
+                                                        <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
+                                                    )}
+                                                    <span className={item.done ? "text-foreground" : "text-muted-foreground"}>
+                                                        {item.label}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            disabled={!canClickNextStep || busyGate || runningGateStep || autofixing}
+                                            onClick={() => void handleNextStep()}
+                                            className={`mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition ${
+                                                canClickNextStep
+                                                    ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                                    : "cursor-not-allowed border border-border bg-muted text-muted-foreground opacity-60"
+                                            }`}
+                                        >
+                                            <span>
+                                                {nextGateId
+                                                    ? canClickNextStep
+                                                        ? `下一步：进入 ${nextGateId}（${project.gates[nextGateId].label}）`
+                                                        : `下一步（请先完成上方全部必完成项）`
+                                                    : canClickNextStep
+                                                      ? "下一步：进入无限画布 (D3-4)"
+                                                      : "下一步（请先完成本步骤校验）"}
+                                            </span>
+                                            <ArrowRight className="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+
+                                    {/* 折叠的退回返工区 */}
+                                    <div className="mt-3 border-t border-border pt-2.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowRecycleBox((v) => !v)}
+                                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                                        >
+                                            <RotateCcw className="h-3 w-3" />
+                                            <span>{showRecycleBox ? "收起退回选项" : "需要退回上游返工？"}</span>
+                                        </button>
+                                        {showRecycleBox && (
+                                            <div className="mt-2 flex flex-col gap-2">
+                                                <select
+                                                    value={recycleTarget}
+                                                    onChange={(e) => setRecycleTarget(e.target.value as GateId)}
+                                                    className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+                                                >
+                                                    {GATE_ORDER.filter(
+                                                        (g) =>
+                                                            GATE_ORDER.indexOf(g) <= GATE_ORDER.indexOf(selectedGate) &&
+                                                            project.gates[g].status !== "SKIPPED",
+                                                    ).map((g) => (
+                                                        <option key={g} value={g}>
+                                                            退回至 {g} · {project.gates[g].label}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                <input
+                                                    type="text"
+                                                    value={recycleReason}
+                                                    onChange={(e) => setRecycleReason(e.target.value)}
+                                                    placeholder="填写退回原因..."
+                                                    className="rounded border border-border bg-background px-2 py-1 text-xs"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    disabled={busyGate || !recycleReason.trim()}
+                                                    onClick={() => void handleGateAction("recycle")}
+                                                    className="rounded-md border border-amber-500/60 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-700 hover:bg-amber-500/20 disabled:opacity-40 dark:text-amber-300"
+                                                >
+                                                    确认执行 Recycle 退回
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                </>
+                            )}
+                        </section>
+                    )}
+
+                    {/* 仅当当前步骤需要校验且已有对应报告时展示结构化可读结果 */}
+                    {showValidationReportForGate && project.lastValidation && (
+                        <section className="rounded-lg border border-border bg-card p-3.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 font-medium text-foreground">
+                                    {project.lastValidation.passed ? (
+                                        <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                                    ) : (
+                                        <ShieldAlert className="h-4 w-4 shrink-0 text-red-500" />
+                                    )}
+                                    <span>校验结果</span>
+                                    <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                            project.lastValidation.passed
+                                                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                                : "bg-red-500/15 text-red-600 dark:text-red-400"
+                                        }`}
+                                    >
+                                        {project.lastValidation.passed
+                                            ? "通过 (exit=0)"
+                                            : `拦截 ${parsedValidation.blocks.length} 项`}
+                                    </span>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setReportModalOpen(true)}
+                                    className="rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                                >
+                                    放大查看
+                                </button>
+                            </div>
+
+                            {parsedValidation.blocks.length > 0 && (
+                                <div className="mt-2.5 flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-1">
+                                    {parsedValidation.blocks.map((item, idx) => (
+                                        <div
+                                            key={`${item.rule}-${idx}`}
+                                            className="rounded border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-[11px] leading-4"
+                                        >
+                                            <div className="flex flex-wrap items-center gap-1.5 font-medium text-red-600 dark:text-red-400">
+                                                <span>{item.rule}</span>
+                                                {item.location && (
+                                                    <span className="font-normal text-muted-foreground">
+                                                        {item.location}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="mt-0.5 whitespace-pre-wrap break-words text-foreground">
+                                                {item.detail}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+
+                            {parsedValidation.warnings.length > 0 && (
+                                <div className="mt-2.5 border-t border-border pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowWarnings((v) => !v)}
+                                        className="text-[11px] text-amber-600 hover:underline dark:text-amber-400"
+                                    >
+                                        {showWarnings
+                                            ? `收起警戒提示 (${parsedValidation.warnings.length})`
+                                            : `查看警戒提示 (${parsedValidation.warnings.length} 条，不阻断放行)`}
+                                    </button>
+                                    {showWarnings && (
+                                        <div className="mt-1.5 flex max-h-44 flex-col gap-1.5 overflow-y-auto pr-1">
+                                            {parsedValidation.warnings.map((item, idx) => (
+                                                <div
+                                                    key={`${item.rule}-w-${idx}`}
+                                                    className="rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-[11px] leading-4"
+                                                >
+                                                    <span className="font-medium text-amber-600 dark:text-amber-400">
+                                                        {item.rule}
+                                                        {item.location ? ` (${item.location})` : ""}：
+                                                    </span>
+                                                    <span className="whitespace-pre-wrap break-words text-foreground">
+                                                        {item.detail}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {parsedValidation.blocks.length === 0 && parsedValidation.warnings.length === 0 && (
+                                <p className="mt-2 text-[11px] text-emerald-600 dark:text-emerald-400">
+                                    全部硬校验与警戒项均已通过，无异常问题。
+                                </p>
+                            )}
+                        </section>
+                    )}
+                </aside>
+            </div>
+
+            {/* 完整校验报告放大弹窗 */}
+            {reportModalOpen && project.lastValidation && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                    <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border border-border bg-popover text-popover-foreground shadow-xl">
+                        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                            <div className="flex items-center gap-2 text-sm font-semibold">
+                                <span>完整校验报告：{project.lastValidation.command}</span>
+                                <span
+                                    className={`rounded px-1.5 py-0.5 text-xs ${
+                                        project.lastValidation.passed
+                                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                            : "bg-red-500/15 text-red-600 dark:text-red-400"
+                                    }`}
+                                >
+                                    exit={project.lastValidation.exitCode}
+                                </span>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setReportModalOpen(false)}
+                                className="rounded p-1 text-muted-foreground hover:bg-accent"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <div className="flex-1 overflow-y-auto p-4">
+                            {parsedValidation.blocks.length > 0 && (
+                                <div className="mb-4">
+                                    <h3 className="mb-2 text-xs font-semibold text-red-600 dark:text-red-400">
+                                        硬拦截清单（必须修复，共 {parsedValidation.blocks.length} 条）
+                                    </h3>
+                                    <div className="flex flex-col gap-1.5">
+                                        {parsedValidation.blocks.map((item, idx) => (
+                                            <div
+                                                key={`m-b-${idx}`}
+                                                className="rounded border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs leading-5"
+                                            >
+                                                <span className="font-semibold text-red-600 dark:text-red-400">
+                                                    [{item.rule}]
+                                                </span>{" "}
+                                                {item.location && (
+                                                    <span className="text-muted-foreground">{item.location}：</span>
+                                                )}
+                                                <span className="whitespace-pre-wrap break-words text-foreground">
+                                                    {item.detail}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                            {parsedValidation.warnings.length > 0 && (
+                                <div className="mb-4">
+                                    <h3 className="mb-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                                        警戒提示（共 {parsedValidation.warnings.length} 条）
+                                    </h3>
+                                    <div className="flex flex-col gap-1.5">
+                                        {parsedValidation.warnings.map((item, idx) => (
+                                            <div
+                                                key={`m-w-${idx}`}
+                                                className="rounded border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 text-xs leading-5"
+                                            >
+                                                <span className="font-semibold text-amber-600 dark:text-amber-400">
+                                                    [{item.rule}]
+                                                </span>{" "}
+                                                {item.location && (
+                                                    <span className="text-muted-foreground">{item.location}：</span>
+                                                )}
+                                                <span className="whitespace-pre-wrap break-words text-foreground">
+                                                    {item.detail}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                            <details className="rounded border border-border bg-muted/40 p-2.5 text-xs">
+                                <summary className="cursor-pointer font-medium text-muted-foreground">
+                                    查看原始 JSON 报告
+                                </summary>
+                                <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-foreground">
+                                    {JSON.stringify(project.lastValidation.report, null, 2)}
+                                </pre>
+                            </details>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

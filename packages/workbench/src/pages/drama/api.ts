@@ -1,0 +1,261 @@
+export type DramaSourceMode = "original" | "novel" | "script" | "video";
+export type DramaTier = "1min" | "2min";
+export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G8";
+export type GateStatus = "LOCKED" | "IN_PROGRESS" | "GO" | "RECYCLE" | "ESCALATED" | "SKIPPED";
+export type ValidationKind = "g4" | "delivery" | "d3";
+
+export const GATE_ORDER: readonly GateId[] = ["G1", "G1A", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] as const;
+export const GATES_REQUIRING_VALIDATION: ReadonlySet<GateId> = new Set(["G4", "G6", "G7", "G8"]);
+
+export function isGateCompleted(rec: GateRecord): boolean {
+    if (rec.status !== "GO" || rec.executed !== true) return false;
+    if (GATES_REQUIRING_VALIDATION.has(rec.id)) {
+        return rec.validationPassed === true;
+    }
+    return true;
+}
+
+export const SOURCE_MODE_LABELS: Record<DramaSourceMode, string> = {
+    original: "原创立项",
+    novel: "小说改编",
+    script: "参考剧本",
+    video: "参考视频",
+};
+
+export interface GateRecord {
+    id: GateId;
+    label: string;
+    phase: string;
+    status: GateStatus;
+    recycleCount: number;
+    executed?: boolean;
+    validationPassed?: boolean;
+    updatedAt: string;
+    note?: string;
+}
+
+export interface RecycleTicket {
+    id: string;
+    fromGate: GateId;
+    targetGate: GateId;
+    category: string;
+    reason: string;
+    createdAt: string;
+}
+
+export interface ValidationRunSummary {
+    id: string;
+    kind: ValidationKind;
+    targetPath: string;
+    exitCode: number;
+    passed: boolean;
+    executedAt: string;
+    command: string;
+    report: unknown;
+    stdout: string;
+    stderr: string;
+}
+
+export interface DramaProjectState {
+    id: string;
+    name: string;
+    sourceMode: DramaSourceMode;
+    tier: DramaTier;
+    genre: string;
+    logline: string;
+    canonVersion: string;
+    activeGate: GateId;
+    upstreamReadOnly: boolean;
+    d3Enabled: boolean;
+    d3SpendAuthorized: boolean;
+    totalRecycleCount: number;
+    gates: Record<GateId, GateRecord>;
+    recycleTickets: RecycleTicket[];
+    lastValidation?: ValidationRunSummary;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface DramaProjectFileItem {
+    path: string;
+    name: string;
+    directory: string;
+    readOnly: boolean;
+    size: number;
+    updatedAt: string;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const resp = await fetch(url, {
+        ...init,
+        headers: {
+            "content-type": "application/json",
+            ...(init?.headers ?? {}),
+        },
+    });
+    const data = await resp.json().catch(() => ({ ok: false, error: { message: `HTTP ${resp.status}` } }));
+    if (!resp.ok || data?.ok === false) {
+        const message = data?.error?.message ?? data?.error ?? `请求失败 (${resp.status})`;
+        throw new Error(String(message));
+    }
+    return data as T;
+}
+
+export interface AvailableTextModel {
+    channelId: string;
+    channelName: string;
+    groupId: string;
+    groupName: string;
+    model: string;
+    scriptId: string;
+}
+
+export function listDramaProjects() {
+    return requestJson<{ ok: true; workspaceRoot: string; projects: DramaProjectState[] }>("/api/drama/projects");
+}
+
+export function createDramaProject(payload: {
+    name: string;
+    sourceMode: DramaSourceMode;
+    tier: DramaTier;
+    sourceText?: string;
+}) {
+    return requestJson<{ ok: true; project: DramaProjectState; files: DramaProjectFileItem[] }>("/api/drama/projects", {
+        method: "POST",
+        body: JSON.stringify(payload),
+    });
+}
+
+export function listDramaTextModels() {
+    return requestJson<{ ok: true; models: AvailableTextModel[] }>("/api/drama/text-models");
+}
+
+export function extractDramaSummary(
+    projectId: string,
+    payload: {
+        groupId: string;
+        model: string;
+        scriptId: string;
+        text?: string;
+        filePath?: string;
+    },
+) {
+    return requestJson<{
+        ok: true;
+        project: DramaProjectState;
+        files: DramaProjectFileItem[];
+        summary: { genre: string; logline: string; hooks: string[]; characters: string[] };
+    }>(`/api/drama/projects/${encodeURIComponent(projectId)}/extract-summary`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+    });
+}
+
+export function getDramaProject(projectId: string) {
+    return requestJson<{ ok: true; project: DramaProjectState; files: DramaProjectFileItem[] }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}`,
+    );
+}
+
+export function runDramaGateStep(
+    projectId: string,
+    gate: GateId,
+    payload: {
+        model?: { groupId: string; model: string; scriptId: string };
+        track?: "J" | "S";
+    },
+) {
+    return requestJson<{
+        ok: true;
+        gate: GateId;
+        outputFile: string;
+        summary: string;
+        project: DramaProjectState;
+        files: DramaProjectFileItem[];
+        validation?: ValidationRunSummary;
+    }>(`/api/drama/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/run`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+    });
+}
+
+export function autofixDramaGate(
+    projectId: string,
+    gate: GateId,
+    payload: {
+        model?: { groupId: string; model: string; scriptId: string };
+        track?: "J" | "S";
+    },
+) {
+    return requestJson<{
+        ok: true;
+        gate: GateId;
+        outputFile: string;
+        summary: string;
+        project: DramaProjectState;
+        files: DramaProjectFileItem[];
+        validation?: ValidationRunSummary;
+    }>(`/api/drama/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/autofix`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+    });
+}
+
+export function transitionDramaGate(
+    projectId: string,
+    gate: GateId,
+    payload: {
+        action: "start" | "go" | "recycle" | "unfreeze";
+        note?: string;
+        targetGate?: GateId;
+        category?: string;
+        approver?: string;
+    },
+) {
+    return requestJson<{ ok: true; project: DramaProjectState; files: DramaProjectFileItem[] }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/gates/${encodeURIComponent(gate)}/transition`,
+        {
+            method: "POST",
+            body: JSON.stringify(payload),
+        },
+    );
+}
+
+export function readDramaFile(projectId: string, filePath: string) {
+    return requestJson<{ ok: true; file: { path: string; content: string; readOnly: boolean } }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/files?path=${encodeURIComponent(filePath)}`,
+    );
+}
+
+export function writeDramaFile(projectId: string, filePath: string, content: string) {
+    return requestJson<{ ok: true; saved: { path: string; savedAt: string } }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/files`,
+        {
+            method: "PUT",
+            body: JSON.stringify({ path: filePath, content }),
+        },
+    );
+}
+
+export function runDramaValidator(
+    projectId: string,
+    payload: { kind: ValidationKind; targetPath?: string; tier?: DramaTier; track?: "J" | "S"; maxShotDuration?: number },
+) {
+    return requestJson<{ ok: true; validation: ValidationRunSummary; project: DramaProjectState }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/validate`,
+        {
+            method: "POST",
+            body: JSON.stringify(payload),
+        },
+    );
+}
+
+export function setD3SpendAuthorization(projectId: string, authorized: boolean) {
+    return requestJson<{ ok: true; project: DramaProjectState }>(
+        `/api/drama/projects/${encodeURIComponent(projectId)}/d3/authorize`,
+        {
+            method: "POST",
+            body: JSON.stringify({ authorized }),
+        },
+    );
+}

@@ -1,0 +1,349 @@
+import type { Express, NextFunction, Request, Response } from "express";
+import type { ModelChannel } from "@infinite-canvas/shared/channels";
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
+import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+import { executeModel } from "../models/execute.js";
+import type { FsStorage } from "../storage/fs-storage.js";
+import { applyGateTransition, DramaGateError, GATE_ORDER } from "./gates.js";
+import { autofixGateValidation, runGateStep } from "./runner.js";
+import { runDramaValidation } from "./validator.js";
+import { DramaWorkspaceStore, resolveDramaWorkspaceRoot } from "./workspace.js";
+import type { AvailableTextModel, GateId } from "./types.js";
+
+function handleRoute(fn: (req: Request, res: Response) => Promise<void>) {
+    return (req: Request, res: Response, next: NextFunction) => {
+        void fn(req, res).catch((error: unknown) => {
+            if (error instanceof DramaGateError) {
+                return void res.status(error.status).json({
+                    ok: false,
+                    error: { code: error.code, message: error.message },
+                });
+            }
+            if (error instanceof ModelExecutionError) {
+                return void res.status(502).json({
+                    ok: false,
+                    error: { code: error.code, message: error.message },
+                });
+            }
+            next(error);
+        });
+    };
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> {
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fenced ? fenced[1].trim() : raw.trim();
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+        return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    return JSON.parse(candidate) as Record<string, unknown>;
+}
+
+export function mountDrama(app: Express, options?: { workspaceRoot?: string; fallbackDataDir?: string; storage?: FsStorage }) {
+    const store = new DramaWorkspaceStore(
+        options?.workspaceRoot ?? resolveDramaWorkspaceRoot(options?.fallbackDataDir),
+    );
+
+    app.get(
+        "/api/drama/text-models",
+        handleRoute(async (_req, res) => {
+            if (!options?.storage) {
+                return void res.json({ ok: true, models: [] });
+            }
+            const record = await options.storage.read<ModelChannel[]>("privateChannels", "channels");
+            const models: AvailableTextModel[] = [];
+            for (const channel of record?.value ?? []) {
+                if (!channel.baseUrl) continue;
+                for (const group of channel.groups ?? []) {
+                    if (!group.apiKey) continue;
+                    for (const model of group.models ?? []) {
+                        if (model.capability !== "text") continue;
+                        models.push({
+                            channelId: channel.id,
+                            channelName: channel.name,
+                            groupId: group.id,
+                            groupName: group.name,
+                            model: model.name,
+                            scriptId: model.scriptId,
+                        });
+                    }
+                }
+            }
+            res.json({ ok: true, models });
+        }),
+    );
+
+    app.get(
+        "/api/drama/projects",
+        handleRoute(async (_req, res) => {
+            const projects = await store.listProjects();
+            res.json({ ok: true, workspaceRoot: store.rootDir, projects });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects",
+        handleRoute(async (req, res) => {
+            const project = await store.createProject(req.body ?? {});
+            const files = await store.listFiles(project.id);
+            res.status(201).json({ ok: true, project, files });
+        }),
+    );
+
+    app.get(
+        "/api/drama/projects/:id",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const project = await store.getProject(id);
+            const files = await store.listFiles(id);
+            res.json({ ok: true, project, files, gateOrder: GATE_ORDER });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/gates/:gate/run",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const gateId = String(req.params.gate).toUpperCase() as GateId;
+            const result = await runGateStep(store, options?.storage, id, gateId, {
+                model: req.body?.model,
+                track: req.body?.track,
+            });
+            const files = await store.listFiles(id);
+            res.json({ ok: true, ...result, files });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/gates/:gate/autofix",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const gateId = String(req.params.gate).toUpperCase() as GateId;
+            const result = await autofixGateValidation(store, options?.storage, id, gateId, {
+                model: req.body?.model,
+                track: req.body?.track,
+            });
+            const files = await store.listFiles(id);
+            res.json({ ok: true, ...result, files });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/gates/:gate/transition",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const gateId = String(req.params.gate).toUpperCase() as GateId;
+            const current = await store.getProject(id);
+            const updated = applyGateTransition(current, gateId, req.body ?? {});
+            await store.saveProject(updated);
+            const files = await store.listFiles(id);
+            res.json({ ok: true, project: updated, files });
+        }),
+    );
+
+    app.get(
+        "/api/drama/projects/:id/files",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const relPath = String(req.query.path ?? "");
+            if (!relPath) {
+                const files = await store.listFiles(id);
+                return void res.json({ ok: true, files });
+            }
+            const file = await store.readProjectFile(id, relPath);
+            res.json({ ok: true, file });
+        }),
+    );
+
+    app.put(
+        "/api/drama/projects/:id/files",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const relPath = String(req.body?.path ?? "");
+            const content = String(req.body?.content ?? "");
+            const saved = await store.writeProjectFile(id, relPath, content);
+            res.json({ ok: true, saved });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/validate",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const project = await store.getProject(id);
+            const projectDir = store.getProjectDir(id);
+            const validation = await runDramaValidation(projectDir, {
+                kind: req.body?.kind,
+                targetPath: req.body?.targetPath,
+                tier: req.body?.tier ?? project.tier,
+                track: req.body?.track,
+                maxShotDuration: req.body?.maxShotDuration,
+            });
+            project.lastValidation = validation;
+            if (req.body?.kind === "g4") {
+                if (project.activeGate === "G4" || project.gates.G4.status === "IN_PROGRESS" || project.gates.G4.status === "RECYCLE") {
+                    project.gates.G4.validationPassed = validation.passed;
+                }
+                if (project.activeGate === "G6" || project.gates.G6.status === "IN_PROGRESS" || project.gates.G6.status === "RECYCLE") {
+                    project.gates.G6.validationPassed = validation.passed;
+                }
+            } else if (req.body?.kind === "delivery") {
+                project.gates.G7.validationPassed = validation.passed;
+            } else if (req.body?.kind === "d3") {
+                project.gates.G8.validationPassed = validation.passed;
+            }
+            project.updatedAt = validation.executedAt;
+            await store.saveProject(project);
+            res.json({ ok: true, validation, project });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/extract-summary",
+        handleRoute(async (req, res) => {
+            if (!options?.storage) {
+                throw new DramaGateError("STORAGE_UNAVAILABLE", "宿主存储未就绪，无法读取模型渠道", 500);
+            }
+            const id = String(req.params.id);
+            const project = await store.getProject(id);
+            const groupId = String(req.body?.groupId ?? "");
+            const model = String(req.body?.model ?? "");
+            const scriptId = String(req.body?.scriptId ?? "");
+            if (!groupId || !model || !scriptId) {
+                throw new DramaGateError("MODEL_REQUIRED", "请先在宿主「设置 → 渠道」配置文本模型并选择要使用的模型", 400);
+            }
+
+            let sourceText = String(req.body?.text ?? "").trim();
+            const filePath = String(req.body?.filePath ?? "").trim();
+            if (!sourceText && filePath) {
+                const file = await store.readProjectFile(id, filePath);
+                sourceText = file.content.trim();
+            }
+            if (!sourceText) {
+                throw new DramaGateError("SOURCE_TEXT_REQUIRED", "请先粘贴或上传剧本/小说原文后再执行 AI 提炼", 400);
+            }
+
+            // Persist latest pasted raw text to 00-原始源文本.md when text is supplied directly
+            if (String(req.body?.text ?? "").trim() && !project.upstreamReadOnly) {
+                await store.writeProjectFile(id, "00-原始源文本.md", `# 00 原始源文本\n\n${sourceText}\n`);
+            }
+
+            const excerpt = sourceText.slice(0, 12000);
+            const prompt = [
+                "你是专业短剧立项责编。请阅读以下剧本或小说原文片段，提炼立项摘要，并且只输出合法 JSON，不要输出其他解释文字。",
+                "JSON 字段要求：",
+                '{ "genre": "细分题材（如现代都市逆袭/古装权谋/悬疑反转，10字以内）", "logline": "一句话梗概与核心钩子（40-90字，包含主角困境、反转与爽点）", "hooks": ["开篇钩子1", "核心反转2", "付费卡点3"], "characters": ["角色名：定位与核心反差"] }',
+                "",
+                "【原文内容】：",
+                excerpt,
+            ].join("\n");
+
+            const savedScriptsRecord = await options.storage.read<{ state: SavedCallScripts }>("scripts", "state");
+            const savedScripts = savedScriptsRecord?.value?.state ?? {
+                scripts: [],
+                removedBuiltinIds: [],
+                pluginScripts: [],
+            };
+            const resolvedScript =
+                savedScripts.scripts.find((item) => item.id === scriptId) ??
+                savedScripts.pluginScripts.find((item) => item.id === scriptId) ??
+                (savedScripts.removedBuiltinIds.includes(scriptId)
+                    ? undefined
+                    : builtinCallScripts.find((item) => item.id === scriptId));
+            if (!resolvedScript || resolvedScript.capability !== "text") {
+                throw new DramaGateError("SCRIPT_NOT_FOUND", `找不到可用的文本模型调用脚本: ${scriptId}`, 400);
+            }
+
+            const controller = new AbortController();
+            const result = await executeModel(
+                options.storage,
+                {
+                    action: "text",
+                    call: { groupId, model, scriptId, script: resolvedScript.source },
+                    prompt,
+                    messages: [{ role: "user", content: prompt }],
+                },
+                controller.signal,
+                () => {},
+            );
+
+            const rawText = typeof result === "string" ? result : JSON.stringify(result);
+            let parsed: Record<string, unknown>;
+            try {
+                parsed = extractJsonObject(rawText);
+            } catch {
+                throw new DramaGateError("AI_PARSE_FAILED", `模型返回内容无法解析为 JSON，请重试。原始返回片段：${rawText.slice(0, 200)}`, 502);
+            }
+
+            const genre = String(parsed.genre ?? "").trim() || project.genre;
+            const logline = String(parsed.logline ?? "").trim() || project.logline;
+            const hooks = Array.isArray(parsed.hooks) ? parsed.hooks.map(String).filter(Boolean) : [];
+            const characters = Array.isArray(parsed.characters) ? parsed.characters.map(String).filter(Boolean) : [];
+
+            project.genre = genre;
+            project.logline = logline;
+            project.gates.G1.executed = true;
+            project.updatedAt = new Date().toISOString();
+            await store.saveProject(project);
+
+            // Sync extracted summary into 01-立项评分与分流卡.md when upstream is writable
+            if (!project.upstreamReadOnly) {
+                const cardLines = [
+                    "# 01 立项评分与分流卡",
+                    "",
+                    `- 项目名称：${project.name}`,
+                    `- 来源模式：${project.sourceMode}`,
+                    `- 时长档位：${project.tier}`,
+                    `- 细分题材（AI提炼）：${genre}`,
+                    `- 一句话梗概与钩子（AI提炼）：${logline}`,
+                    `- 当前门禁：${project.activeGate}`,
+                    "",
+                    "## AI 提炼核心钩子",
+                    ...(hooks.length > 0 ? hooks.map((h) => `- ${h}`) : ["- 待补充"]),
+                    "",
+                    "## AI 提炼核心人物",
+                    ...(characters.length > 0 ? characters.map((c) => `- ${c}`) : ["- 待补充"]),
+                    "",
+                    "## 立项九宫格与分流结论",
+                    "",
+                    "- [ ] 核心爽点与受众确认",
+                    "- [ ] 商业化钩子与付费卡点规划",
+                    "- [ ] G1 人工拍板结论：待评审",
+                    "",
+                ];
+                await store.writeProjectFile(id, "01-立项评分与分流卡.md", cardLines.join("\n"));
+            }
+
+            const files = await store.listFiles(id);
+            res.json({
+                ok: true,
+                project,
+                files,
+                summary: { genre, logline, hooks, characters },
+            });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/authorize",
+        handleRoute(async (req, res) => {
+            const id = String(req.params.id);
+            const project = await store.getProject(id);
+            const authorized = Boolean(req.body?.authorized);
+            if (authorized && project.gates.G7.status !== "GO") {
+                throw new DramaGateError(
+                    "G7_NOT_GO",
+                    "Gate G7 尚未放行，禁止开启 D3 消费授权开关",
+                    409,
+                );
+            }
+            project.d3SpendAuthorized = authorized;
+            project.updatedAt = new Date().toISOString();
+            await store.saveProject(project);
+            res.json({ ok: true, project });
+        }),
+    );
+}

@@ -53,6 +53,7 @@ export interface StorageAdapter {
     readonly videoRecords: StorageCollection;
     readonly audioRecords: StorageCollection;
     readonly agentRecords: StorageCollection;
+    readonly skills: StorageCollection;
     readonly chats: StorageCollection & {
         syncRecords(): Promise<ChatSyncRecord[]>;
         compareSync(expected: ChatSyncRecord | null, next: ChatSyncRecord): Promise<boolean>;

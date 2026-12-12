@@ -8,6 +8,7 @@ import { canvasToolError } from "@infinite-canvas/shared/canvas/tools/errors";
 import type { CanvasAgentOp } from "@infinite-canvas/shared/canvas/tools/types";
 import { isSiteTool, readViewImage, runSiteTool } from "./agent-site-tools";
 import { discoverAgentTools } from "./plugin-tools";
+import { createSkillTools } from "./skill-tools";
 import { pluginProjectBinding } from "@workbench/lib/plugins/runtime";
 
 export async function executeCanvasTool(name: ToolName, input: unknown, projectId: string, signal?: AbortSignal) {
@@ -49,7 +50,8 @@ export async function createCanvasTools(projectId: string, signal?: AbortSignal)
         },
     })]));
     const plugins = await discoverAgentTools(pluginProjectBinding?.projectId === projectId ? projectId : undefined, signal);
-    return { ...builtins, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
+    const skillTools = createSkillTools();
+    return { ...builtins, ...skillTools, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
         description: descriptor.description, inputSchema: zodSchema(inputSchema),
         execute: async (input, { abortSignal }) => {
             try { return { ok: true, result: await execute(input, abortSignal) }; }

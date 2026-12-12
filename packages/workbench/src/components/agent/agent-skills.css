@@ -1,0 +1,39 @@
+.agent-skills-dropzone {
+    border: 1px dashed var(--workbench-elevated-border, currentColor);
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.agent-skills-dropzone[data-dragging="true"] {
+    background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
+}
+
+.agent-skill-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 12px;
+    line-height: 20px;
+    background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%));
+    color: var(--workbench-elevated-text);
+}
+
+.agent-skill-picker-card {
+    width: 280px;
+    max-width: calc(100vw - 24px);
+    padding: 10px;
+}
+
+.agent-skill-preview {
+    max-height: 220px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 6%));
+}

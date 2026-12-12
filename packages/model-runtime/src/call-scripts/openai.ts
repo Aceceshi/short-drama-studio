@@ -311,6 +311,164 @@ const created = unwrap(await utils.http.post("/videos", form));
 return { id: created.id };`),
     },
     {
+        id: "openai-video-json",
+        name: "Videos JSON 协议视频（New API / H3）",
+        description: "POST /v1/videos (application/json)\n支持 MiniMax-H3-15s / 30s 专属素材上传（/canvas-media/h3/upload/*）与纯 JSON 提交。",
+        logo: "/icons/openai.svg",
+        invertInDark: true,
+        capability: "video",
+        source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, taskId, options, baseUrl, apiKey, utils } = params;
+function unwrap(payload) {
+    if (taskId && (payload.status === "failed" || payload.status === "cancelled" || payload.status === "FAILED")) {
+        return payload;
+    }
+    if (
+        payload.error ||
+        (payload.code !== undefined && payload.code !== 0 && payload.code !== "0")
+    ) {
+        throw new Error(payload.error?.message || payload.message || "video request failed");
+    }
+    return payload.code !== undefined && payload.data !== undefined ? payload.data : payload;
+}
+if (taskId) {
+    const state = unwrap(await utils.http.get("/videos/" + encodeURIComponent(taskId)));
+    const st = String(state.status || "").toLowerCase();
+    if (st === "failed" || st === "cancelled" || st === "error") {
+        return { status: "failed", message: state.error?.message || state.message };
+    }
+    const url =
+        state.video_url ||
+        state.result_url ||
+        state.url ||
+        state.content?.video_url ||
+        state.content?.url ||
+        state.output?.video_url ||
+        state.data?.video_url;
+    if (url) {
+        return {
+            status: "completed",
+            result: { url },
+        };
+    }
+    if (st === "completed" || st === "succeeded" || st === "success") {
+        return {
+            status: "completed",
+            result: await utils.http.get("/videos/" + encodeURIComponent(taskId) + "/content", {
+                responseType: "blob",
+            }),
+        };
+    }
+    return { status: "pending" };
+}
+
+const isH3Series = /^MiniMax-H3-(?:15|30)s$/i.test(model);
+const origin = new URL(baseUrl).origin;
+
+function resolveRatio(rawRatio, rawSize) {
+    if (rawRatio === "9:16" || rawRatio === "16:9") return rawRatio;
+    if (typeof rawSize === "string" && rawSize.includes("x")) {
+        const [w, h] = rawSize.split("x").map(Number);
+        if (w > 0 && h > 0) return h > w ? "9:16" : "16:9";
+    }
+    return "16:9";
+}
+
+// 视频工作台素材上传的硬限制，与画布前端保持一致（单位 MB）。
+const H3_ASSET_LIMITS = { image: 20, video: 100, audio: 40 };
+const H3_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+async function uploadH3Asset(source, kind) {
+    const blob = await utils.toBlob(source);
+    const label = { image: "参考图", video: "参考视频", audio: "参考音频" }[kind] || "参考素材";
+    const limitMb = H3_ASSET_LIMITS[kind] || 20;
+    if (blob.size > limitMb * 1024 * 1024) {
+        throw new Error(label + "超出" + limitMb + "MB；未提交生成任务。");
+    }
+    if (kind === "image" && blob.type && !H3_IMAGE_TYPES.includes(blob.type)) {
+        throw new Error("参考图仅支持 PNG/JPEG/WebP；未提交生成任务。");
+    }
+    const contentType =
+        kind === "image"
+            ? blob.type || "image/png"
+            : blob.type || (kind === "video" ? "video/mp4" : "audio/mpeg");
+    const resp = await utils.request({
+        method: "post",
+        url: origin + "/canvas-media/h3/upload/" + kind,
+        headers: {
+            Authorization: "Bearer " + apiKey,
+            "Content-Type": contentType,
+            // 该上传接口校验来源，缺少 Origin / Referer 会返回 403 Invalid request origin。
+            Origin: origin,
+            Referer: origin + "/canvas/canvas",
+        },
+        data: blob,
+        timeout: 600000,
+    });
+    const ref = resp?.ref || resp?.data?.ref || resp?.url || resp?.data?.url;
+    if (!ref) {
+        throw new Error("H3 参考素材上传未返回 ref");
+    }
+    return ref;
+}
+
+if (isH3Series) {
+    const is30s = /30s$/i.test(model);
+    const secNum = is30s ? 30 : Math.min(15, Math.max(2, Math.round(Number(options.seconds) || 15)));
+    const ratio = resolveRatio(options.ratio, options.size);
+    const body = {
+        model,
+        prompt,
+        seconds: secNum,
+        ratio,
+    };
+    if (images.length > 0) {
+        const refs = [];
+        for (const img of images.slice(0, is30s ? 8 : 7)) {
+            refs.push(await uploadH3Asset(img, "image"));
+        }
+        body.images = refs;
+    }
+    if (videos.length > 0) {
+        const refs = [];
+        for (const vid of videos.slice(0, 3)) {
+            refs.push(await uploadH3Asset(vid, "video"));
+        }
+        body.ref_videos = refs;
+    }
+    if (audios.length > 0) {
+        const refs = [];
+        for (const aud of audios.slice(0, 3)) {
+            refs.push(await uploadH3Asset(aud, "audio"));
+        }
+        body.ref_audios = refs;
+    }
+    const created = unwrap(await utils.http.post("/videos", body));
+    const id = created.id || created.task_id || created.data?.id || created.data?.task_id;
+    if (!id) throw new Error("video task id missing");
+    return { id };
+}
+
+const body = {
+    model,
+    prompt,
+    seconds: Number(options.seconds) || 15,
+    ratio: resolveRatio(options.ratio, options.size),
+};
+if (images.length > 0) {
+    const encoded = [];
+    for (const img of images) {
+        encoded.push(await utils.toDataUrl(img));
+    }
+    body.images = encoded;
+}
+const created = unwrap(await utils.http.post("/videos", body));
+const id = created.id || created.task_id || created.data?.id || created.data?.task_id;
+if (!id) {
+    throw new Error("video task id missing");
+}
+return { id };`),
+    },
+    {
         id: "openai-audio",
         name: "Speech 协议音频",
         description: "POST /v1/audio/speech",

@@ -4,12 +4,14 @@ import { useMatch } from "react-router-dom";
 
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
-import { History, MessageSquare, PanelRightClose, Plug, Plus } from "lucide-react";
+import { History, MessageSquare, PanelRightClose, Plug, Plus, Sparkles } from "lucide-react";
 import { AgentChat } from "./agent-chat";
 import { AgentHistoryView } from "./agent-history-view";
+import { AgentSkillsView } from "./agent-skills-view";
 import { ConfigExternalAgent } from "@workbench/components/layout/config-external-agent";
 import { AgentPanelTabs } from "./agent-panel-tabs";
 import { useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
+import { ensureAgentSkillsLoaded } from "@workbench/stores/use-agent-skill-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { CANVAS_AGENT_PANEL_MOTION_MS, useAgentStore } from "@workbench/stores/use-agent-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -32,6 +34,9 @@ export function AgentPanel() {
     useEffect(() => {
         if (useAgentStore.getState().panelOpen) useAgentStore.getState().closePanel();
     }, [projectId]);
+    useEffect(() => {
+        if (panelOpen) void ensureAgentSkillsLoaded();
+    }, [panelOpen]);
     const startResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
         event.preventDefault();
         const startX = event.clientX;
@@ -69,13 +74,13 @@ export function AgentPanel() {
                 style={{ width, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             >
                 <button type="button" className="absolute inset-y-0 left-0 z-40 w-4 -translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label="调整右侧面板宽度" />
-                <AgentPanelTabs value={activeTab} theme={theme} items={[{ value: "chat", label: "聊天", icon: <MessageSquare className="size-4" /> }, { value: "history", label: "历史", icon: <History className="size-4" /> }, { value: "mcp", label: "MCP", icon: <Plug className="size-4" /> }]} onChange={(activeTab) => setAgentState({ activeTab })}
+                <AgentPanelTabs value={activeTab} theme={theme} items={[{ value: "chat", label: "聊天", icon: <MessageSquare className="size-4" /> }, { value: "skills", label: "技能", icon: <Sparkles className="size-4" /> }, { value: "history", label: "历史", icon: <History className="size-4" /> }, { value: "mcp", label: "MCP", icon: <Plug className="size-4" /> }]} onChange={(activeTab) => setAgentState({ activeTab })}
                     right={<>
                         <PanelHeaderAction label="新对话" disabled={busy || !historyReady} onClick={() => { useAgentChatStore.getState().createThread(projectId); setAgentState({ activeTab: "chat" }); }}><Plus className="size-4" /></PanelHeaderAction>
                         <PanelHeaderAction label="收起面板" onClick={() => useAgentStore.getState().closePanel()}><PanelRightClose className="size-4" /></PanelHeaderAction>
                     </>}
                 />
-                {activeTab === "chat" ? <AgentChat key={projectId} /> : activeTab === "history" ? <AgentHistoryView /> : <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5"><p className="text-center text-sm font-medium">让 Codex、Claude Code 等 Agent 连接并操作这张画布</p><ConfigExternalAgent /></div>}
+                {activeTab === "chat" ? <AgentChat key={projectId} /> : activeTab === "skills" ? <AgentSkillsView /> : activeTab === "history" ? <AgentHistoryView /> : <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5"><p className="text-center text-sm font-medium">让 Codex、Claude Code 等 Agent 连接并操作这张画布</p><ConfigExternalAgent /></div>}
             </motion.aside>
         </motion.div>
     );

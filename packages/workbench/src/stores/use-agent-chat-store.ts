@@ -10,7 +10,8 @@ import type { ModelMessage } from "ai";
 import type { AgentTokenUsage } from "@workbench/lib/agent/agent-chat-usage";
 
 export type AgentChatImage = { storageKey: string; name: string; width: number; height: number; bytes: number; mimeType: string };
-export type AgentChatItem = { id: string; role: "user" | "assistant" | "tool" | "error" | "notice"; text: string; images?: AgentChatImage[]; toolName?: string; status?: "running" | "done" | "failed"; usage?: AgentTokenUsage; outputTokensPerSecond?: number };
+export type AgentChatSkillRef = { id: string; name: string };
+export type AgentChatItem = { id: string; role: "user" | "assistant" | "tool" | "error" | "notice"; text: string; images?: AgentChatImage[]; skills?: AgentChatSkillRef[]; toolName?: string; status?: "running" | "done" | "failed"; usage?: AgentTokenUsage; outputTokensPerSecond?: number };
 export type AgentThread = { id: string; projectId: string; title: string; updatedAt: string; items: AgentChatItem[]; messages: ModelMessage[]; contextMessages?: ModelMessage[]; contextTokens?: number };
 type ChatStore = {
     threads: AgentThread[];
@@ -62,7 +63,7 @@ export async function confirmChatSubmission(submission: ChatSubmission, signal: 
             const source = before?.thread as AgentThread | undefined;
             const thread: AgentThread = {
                 ...source, id: threadId, projectId, updatedAt: nextRecordUpdatedAt(source?.updatedAt),
-                title: source?.messages.length ? source.title : (item.text || item.images![0].name).slice(0, 40),
+                title: source?.messages.length ? source.title : (item.text || item.skills?.map((skill) => skill.name).join("、") || item.images?.[0]?.name || "新对话").slice(0, 40),
                 items: [...(source?.items ?? []), item], messages: [...(source?.messages ?? []), message],
                 contextMessages: [...(source?.contextMessages ?? source?.messages ?? []), message],
             };

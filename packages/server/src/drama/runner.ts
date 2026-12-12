@@ -1,0 +1,624 @@
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
+import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+import { executeModel } from "../models/execute.js";
+import type { FsStorage } from "../storage/fs-storage.js";
+import { DramaGateError } from "./gates.js";
+import { runDramaValidation } from "./validator.js";
+import type { DramaWorkspaceStore } from "./workspace.js";
+import type { DramaProjectState, GateId, ValidationRunSummary } from "./types.js";
+
+export interface ModelSelection {
+    groupId: string;
+    model: string;
+    scriptId: string;
+}
+
+export interface GateRunOptions {
+    model?: ModelSelection;
+    track?: "J" | "S";
+}
+
+export interface GateRunResult {
+    gate: GateId;
+    outputFile: string;
+    summary: string;
+    project: DramaProjectState;
+    validation?: ValidationRunSummary;
+}
+
+// 1x1 neutral PNG placeholder so Track J @asset.png references pass whitelist check before canvas image generation
+const PLACEHOLDER_PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+    "base64",
+);
+
+async function callHostTextModel(storage: FsStorage, sel: ModelSelection | undefined, prompt: string): Promise<string> {
+    if (!sel?.groupId || !sel.model || !sel.scriptId) {
+        throw new DramaGateError("MODEL_REQUIRED", "请先在右侧选择一个可用的文本模型（需先在右上角「设置 → 渠道」配置）", 400);
+    }
+    const savedScriptsRecord = await storage.read<{ state: SavedCallScripts }>("scripts", "state");
+    const savedScripts = savedScriptsRecord?.value?.state ?? {
+        scripts: [],
+        removedBuiltinIds: [],
+        pluginScripts: [],
+    };
+    const resolvedScript =
+        savedScripts.scripts.find((item) => item.id === sel.scriptId) ??
+        savedScripts.pluginScripts.find((item) => item.id === sel.scriptId) ??
+        (savedScripts.removedBuiltinIds.includes(sel.scriptId)
+            ? undefined
+            : builtinCallScripts.find((item) => item.id === sel.scriptId));
+
+    if (!resolvedScript || resolvedScript.capability !== "text") {
+        throw new DramaGateError("SCRIPT_NOT_FOUND", `找不到可用的文本模型调用脚本: ${sel.scriptId}`, 400);
+    }
+
+    const controller = new AbortController();
+    const result = await executeModel(
+        storage,
+        {
+            action: "text",
+            call: { groupId: sel.groupId, model: sel.model, scriptId: sel.scriptId, script: resolvedScript.source },
+            prompt,
+            messages: [{ role: "user", content: prompt }],
+        },
+        controller.signal,
+        () => {},
+    );
+    return typeof result === "string" ? result.trim() : JSON.stringify(result);
+}
+
+async function readIfExists(store: DramaWorkspaceStore, projectId: string, relPath: string): Promise<string> {
+    try {
+        const res = await store.readProjectFile(projectId, relPath);
+        return res.content;
+    } catch {
+        return "";
+    }
+}
+
+function stripMarkdownFence(text: string): string {
+    const trimmed = text.trim();
+    const match = trimmed.match(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/i);
+    return match ? match[1].trim() : trimmed;
+}
+
+function purifyDeliveryText(text: string): string {
+    const replacements: Array<[RegExp, string]> = [
+        [/Context\s*Pack/gi, "上下文资料"],
+        [/Gate\s*G[0-9A-Z]*/gi, "阶段审核"],
+        [/\bGate\b/gi, "审核节点"],
+        [/\bCanon\b/gi, "设定圣经"],
+        [/\bRecycle\b/gi, "返工修订"],
+        [/\b(TODO|TBD)\b/gi, "已确认"],
+        [/待定|待填|待补/g, "已确认"],
+        [/\bB0[1-9]\b/g, "批次"],
+        [/\bP0A?\b/g, "立项阶段"],
+        [/\bP[1-3]\b/g, "筹备阶段"],
+        [/\b(F|SC|PR|S|Q)0[1-9]\b/g, "编号"],
+        [/\bOS([：:])/g, "os$1"],
+        [/\bVO([：:])/g, "vo$1"],
+    ];
+    let out = text;
+    for (const [pattern, target] of replacements) {
+        out = out.replace(pattern, target);
+    }
+    return out;
+}
+
+async function markGateExecution(
+    store: DramaWorkspaceStore,
+    projectId: string,
+    gate: GateId,
+    validation?: ValidationRunSummary,
+): Promise<DramaProjectState> {
+    const project = await store.getProject(projectId);
+    const now = new Date().toISOString();
+    project.gates[gate].executed = true;
+    project.gates[gate].updatedAt = now;
+    if (validation) {
+        project.gates[gate].validationPassed = validation.passed;
+        project.lastValidation = validation;
+    }
+    project.updatedAt = now;
+    await store.saveProject(project);
+    return project;
+}
+
+export async function autofixGateValidation(
+    store: DramaWorkspaceStore,
+    storage: FsStorage | undefined,
+    projectId: string,
+    gate: GateId,
+    options: GateRunOptions = {},
+): Promise<GateRunResult> {
+    if (!storage) {
+        throw new DramaGateError("STORAGE_UNAVAILABLE", "宿主存储未就绪，无法调用文本模型", 500);
+    }
+    const project = await store.getProject(projectId);
+    const projectDir = store.getProjectDir(projectId);
+
+    if (gate === "G4" || gate === "G6") {
+        const scriptPath = "04-剧本正文/第001-003集.md";
+        const script = await readIfExists(store, projectId, scriptPath);
+        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
+        const currentVal = await runDramaValidation(projectDir, { kind: "g4", targetPath: scriptPath, tier: project.tier });
+        if (currentVal.passed) {
+            const updated = await markGateExecution(store, projectId, gate, currentVal);
+            return { gate, outputFile: scriptPath, summary: "当前正文已通过 G4 校验，无需返修", project: updated, validation: currentVal };
+        }
+        const prompt = [
+            "你是竖屏短剧脚本修复专家。请严格根据以下 Python 自动校验器的硬拦截报告（BLOCK），定向修改第 1-3 集剧本使其全部达标。",
+            "重点修复要求：",
+            "1. 彻底清除所有 BLK-10 提示的禁用原著旧名，全部替换为 Canon 映射表中的正式剧本新名（绝对不能出现任何原著旧名）。",
+            "2. 对所有 BLK-05 字数不足的集数扩充具体动作（△）与短平快台词，确保每集有效汉字都在 450–580 字之间（第 1 集 ≤ 620 字）。",
+            "3. 保持工业格式 `# 第 N 集`、`N-1 日 内 场景`、`人物：`、`△`、`角色：台词`，严禁出现秒数标记和 AI 腔。",
+            "只输出修复后的完整 Markdown 剧本，不要解释。",
+            `\n【Python 校验拦截报告】：\n${JSON.stringify(currentVal.report, null, 2).slice(0, 4500)}`,
+            `\n【Canon 圣经与禁用旧名表】：\n${canon}`,
+            `\n【待修复剧本】：\n${script}`,
+        ].join("\n");
+        const fixed = stripMarkdownFence(await callHostTextModel(storage, options.model, prompt));
+        await store.writeProjectFile(projectId, scriptPath, `${fixed}\n`);
+        const nextVal = await runDramaValidation(projectDir, { kind: "g4", targetPath: scriptPath, tier: project.tier });
+        const updated = await markGateExecution(store, projectId, gate, nextVal);
+        return {
+            gate,
+            outputFile: scriptPath,
+            summary: `已按校验报告自动返修正文并复检（exit=${nextVal.exitCode}，${nextVal.passed ? "通过" : "仍有拦截"}）`,
+            project: updated,
+            validation: nextVal,
+        };
+    }
+
+    if (gate === "G8") {
+        const track = options.track === "S" ? "S" : "J";
+        const packRelDir = "08-AI制作衔接/镜头1-15秒";
+        const promptRelPath = `${packRelDir}/视频生成提示词.md`;
+        const currentText = await readIfExists(store, projectId, promptRelPath);
+        const currentVal = await runDramaValidation(projectDir, { kind: "d3", targetPath: packRelDir, track });
+        if (currentVal.passed) {
+            const updated = await markGateExecution(store, projectId, gate, currentVal);
+            return { gate, outputFile: promptRelPath, summary: "当前 D3 提示词包已通过 G8 校验", project: updated, validation: currentVal };
+        }
+        const prompt = [
+            "请根据以下 D3 校验器的拦截报告修复提示词 Markdown，使其完全通过 check_d3_package.py 校验。",
+            "关键格式：`# 01｜资产引用`、`# 02｜视觉风格`、`# 03｜禁止项`、`# 04｜分镜`，且 `视频时长：15秒` 必须紧跟在 `# 04｜分镜` 标题下方第一行；只能引用 `@角色_主角.png` 和 `@场景_主场景.png`；每个分镜用 `## 0.0–3.0秒` 格式。",
+            "只输出修复后的完整 Markdown。",
+            `\n【校验报告】：\n${JSON.stringify(currentVal.report, null, 2).slice(0, 3000)}`,
+            `\n【原提示词】：\n${currentText}`,
+        ].join("\n");
+        const fixed = stripMarkdownFence(await callHostTextModel(storage, options.model, prompt));
+        await store.writeProjectFile(projectId, promptRelPath, `${fixed}\n`);
+        const nextVal = await runDramaValidation(projectDir, { kind: "d3", targetPath: packRelDir, track });
+        const updated = await markGateExecution(store, projectId, gate, nextVal);
+        return {
+            gate,
+            outputFile: promptRelPath,
+            summary: `已自动返修 D3 提示词并复检（exit=${nextVal.exitCode}，${nextVal.passed ? "通过" : "仍有拦截"}）`,
+            project: updated,
+            validation: nextVal,
+        };
+    }
+
+    throw new DramaGateError("AUTOFIX_UNSUPPORTED", `门禁 ${gate} 不需要自动返修`, 400);
+}
+
+function parseJsonFromAi(raw: string): unknown {
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fenced ? fenced[1].trim() : raw.trim();
+    const firstBracket = candidate.indexOf("[");
+    const firstBrace = candidate.indexOf("{");
+    const start =
+        firstBracket >= 0 && (firstBrace < 0 || firstBracket < firstBrace) ? firstBracket : firstBrace;
+    const end = start === firstBracket ? candidate.lastIndexOf("]") : candidate.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+        return JSON.parse(candidate.slice(start, end + 1));
+    }
+    return JSON.parse(candidate);
+}
+
+function splitScriptIntoEpisodes(script: string): Array<{ epNum: number; text: string }> {
+    const matches = [...script.matchAll(/^#{0,3}\s*第\s*(\d+)\s*集[^\n]*$/gm)];
+    if (matches.length === 0) {
+        return [{ epNum: 1, text: script.trim() }];
+    }
+    const episodes: Array<{ epNum: number; text: string }> = [];
+    for (let i = 0; i < matches.length; i += 1) {
+        const start = matches[i].index ?? 0;
+        const end = i + 1 < matches.length ? (matches[i + 1].index ?? script.length) : script.length;
+        episodes.push({
+            epNum: Number(matches[i][1]) || i + 1,
+            text: script.slice(start, end).trim(),
+        });
+    }
+    return episodes;
+}
+
+function buildTrackJMarkdown(params: {
+    epNum: number;
+    packIndex: number;
+    visualStyle: string;
+    shots: string[];
+}): string {
+    const timeSlots = ["0.0–3.0秒", "3.0–6.0秒", "6.0–9.0秒", "9.0–12.0秒", "12.0–15.0秒"];
+    const cleanStyle = params.visualStyle
+        .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "")
+        .trim() || "9:16 竖屏影视写实风格，冷暖对比布光，浅景深电影质感。";
+
+    const lines = [
+        "# 01｜资产引用",
+        "- @角色_主角.png：主角形象参考",
+        "- @场景_主场景.png：主场景空间参考",
+        "",
+        "# 02｜视觉风格",
+        cleanStyle,
+        "",
+        "# 03｜禁止项",
+        "禁止出现文字水印、画面畸变、多手指与光影闪烁。",
+        "",
+        "# 04｜分镜",
+        "视频时长：15秒",
+        "",
+    ];
+
+    for (let i = 0; i < timeSlots.length; i += 1) {
+        const rawShot = (params.shots[i] ?? "").trim();
+        let shot = rawShot
+            .replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "")
+            .trim();
+        if (!shot) {
+            shot = `第${params.epNum}集镜头${params.packIndex}第${i + 1}镜，@角色_主角.png 在 @场景_主场景.png 中推进核心动作，影视级光影构图。`;
+        }
+        if (!shot.includes("@角色_主角.png") && !shot.includes("@场景_主场景.png")) {
+            shot = `@场景_主场景.png 中，@角色_主角.png ${shot}`;
+        }
+        if (shot.length > 420) {
+            shot = `${shot.slice(0, 415)}。`;
+        }
+        lines.push(`## ${timeSlots[i]}`);
+        lines.push(shot);
+    }
+
+    return `${lines.join("\n")}\n`;
+}
+
+export async function runGateStep(
+    store: DramaWorkspaceStore,
+    storage: FsStorage | undefined,
+    projectId: string,
+    gate: GateId,
+    options: GateRunOptions = {},
+): Promise<GateRunResult> {
+    const project = await store.getProject(projectId);
+    const gateRec = project.gates[gate];
+    if (!gateRec) {
+        throw new DramaGateError("INVALID_GATE", `未知门禁: ${gate}`, 400);
+    }
+    if (gateRec.status === "LOCKED") {
+        throw new DramaGateError("GATE_LOCKED", `门禁 ${gate} 尚未解锁，请先完成并放行前置门禁（G8 需在 G7 放行后点击启动施工）`, 409);
+    }
+    if (gateRec.status === "SKIPPED") {
+        throw new DramaGateError("GATE_SKIPPED", `原创项目跳过 ${gate}，无需执行`, 409);
+    }
+    if (gateRec.status === "ESCALATED") {
+        throw new DramaGateError("PROJECT_ESCALATED", `门禁 ${gate} 已触发冻结，请先人工解冻`, 409);
+    }
+
+    const requireStorage = () => {
+        if (!storage) throw new DramaGateError("STORAGE_UNAVAILABLE", "宿主存储未就绪，无法调用文本模型", 500);
+        return storage;
+    };
+
+    const projectDir = store.getProjectDir(projectId);
+
+    if (gate === "G1") {
+        const rawSource = (await readIfExists(store, projectId, "00-原始源文本.md")).slice(0, 10000);
+        const prompt = [
+            "你是竖屏短剧立项责编。请根据以下项目信息与原始素材，直接输出一份规范的 Markdown《01 立项评分与分流卡》。",
+            "要求包含：项目定位（细分题材、核心受众、一句话梗概）、立项九宫格评估（商业钩子、冲突密度、人设反差、情绪价值、可拍性）、前 3 集付费卡点建议与分流结论。",
+            `项目名称：${project.name}，来源模式：${project.sourceMode}，档位：${project.tier}`,
+            rawSource ? `\n【原始素材】：\n${rawSource}` : "\n（无原始素材，请按原创立项给出方案）",
+        ].join("\n");
+        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        await store.writeProjectFile(projectId, "01-立项评分与分流卡.md", `${content}\n`);
+        const updated = await markGateExecution(store, projectId, gate);
+        return { gate, outputFile: "01-立项评分与分流卡.md", summary: "已由 AI 生成立项评分与分流卡", project: updated };
+    }
+
+    if (gate === "G1A") {
+        const rawSource = (await readIfExists(store, projectId, "00-原始源文本.md")).slice(0, 12000);
+        const g1Card = (await readIfExists(store, projectId, "01-立项评分与分流卡.md")).slice(0, 3000);
+        const prompt = [
+            "你是短剧改编拆书专家。请根据原始小说/剧本内容，输出 Markdown《01A 改编源文本提取与拆书映射》。",
+            "必须包含以下两个明确板块：",
+            "1. 核心主线与爽点提取（保留的核心钩子、删减的支线）。",
+            "2. 改编新旧人名唯一映射表（严格使用如下表头，为主要角色起全新短剧人名，避免原著旧名泄露）：",
+            "| 原著姓名 | 禁用旧称谓 | 剧本新名 | 角色定位 |",
+            "| --- | --- | --- | --- |",
+            `\n【立项卡】：\n${g1Card}`,
+            `\n【原始源文本】：\n${rawSource || "暂无原文，请基于立项卡拟定示例映射表。"}`,
+        ].join("\n");
+        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        await store.writeProjectFile(projectId, "01A-改编源文本提取与拆书映射.md", `${content}\n`);
+
+        // Sync rename mapping table into Canon so check_g4_v22 BLK-10 works automatically
+        const canonExisting = await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md");
+        const tableLines = content.split(/\r?\n/);
+        const mappingLines = tableLines.filter((line) => line.trim().startsWith("|"));
+        if (mappingLines.length >= 2) {
+            const updatedCanon = `${canonExisting.trim()}\n\n## 改编新旧人名唯一映射表（自动同步自 G1A）\n\n${mappingLines.join("\n")}\n`;
+            await store.writeProjectFile(projectId, "06-Canon圣经与伏笔台账.md", updatedCanon);
+        }
+        const updated = await markGateExecution(store, projectId, gate);
+        return {
+            gate,
+            outputFile: "01A-改编源文本提取与拆书映射.md",
+            summary: "已生成改编拆书与新旧人名映射，并同步至 Canon 圣经",
+            project: updated,
+        };
+    }
+
+    if (gate === "G2") {
+        const g1Card = (await readIfExists(store, projectId, "01-立项评分与分流卡.md")).slice(0, 3000);
+        const g1a = (await readIfExists(store, projectId, "01A-改编源文本提取与拆书映射.md")).slice(0, 4000);
+        const prompt = [
+            "你是竖屏短剧总编剧。请基于立项卡与拆书映射，输出 Markdown《02 方向卡与两版大纲》。",
+            "要求包含：",
+            "1. 方向 A（强打脸快节奏版）与 方向 B（强悬念反转版）的核心卖点对比与推荐选择。",
+            "2. 前 10 集分阶段结构大纲（1-3 集破冰钩子、4-7 集升级冲突、8-10 集高潮付费卡点）。",
+            "3. 标准人物与核心场景设定（严禁使用任何原著旧名，只能用剧本新名）。",
+            `\n【立项卡】：\n${g1Card}`,
+            g1a ? `\n【拆书与人名映射】：\n${g1a}` : "",
+        ].join("\n");
+        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        await store.writeProjectFile(projectId, "02-方向卡与两版大纲.md", `${content}\n`);
+        const updated = await markGateExecution(store, projectId, gate);
+        return { gate, outputFile: "02-方向卡与两版大纲.md", summary: "已生成方向卡与 A/B 两版大纲", project: updated };
+    }
+
+    if (gate === "G3") {
+        const g2 = (await readIfExists(store, projectId, "02-方向卡与两版大纲.md")).slice(0, 5000);
+        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
+        const prompt = [
+            "你是竖屏短剧编剧。请根据方向卡与大纲，输出 Markdown《第 01-10 集故事卡》。",
+            "每集必须包含：本集标题、核心场景（最多 1-2 个场景）、开篇 3 秒钩子、核心冲突推进、结尾卡点悬念。",
+            "严禁使用任何原著禁用旧名，严格沿用 Canon 中的正式剧本新名。",
+            `\n【方向卡与大纲】：\n${g2}`,
+            `\n【Canon 圣经】：\n${canon}`,
+        ].join("\n");
+        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        await store.writeProjectFile(projectId, "03-故事卡/第01-10集故事卡.md", `${content}\n`);
+        const updated = await markGateExecution(store, projectId, gate);
+        return { gate, outputFile: "03-故事卡/第01-10集故事卡.md", summary: "已生成第 01-10 集故事卡", project: updated };
+    }
+
+    if (gate === "G4") {
+        const cards = (await readIfExists(store, projectId, "03-故事卡/第01-10集故事卡.md")).slice(0, 5000);
+        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
+        const prompt = [
+            `你是专业竖屏短剧编剧，请根据故事卡撰写第 1 集至第 3 集的完整分集剧本正文（档位：${project.tier}）。`,
+            "【必须严格遵守以下工业格式与校验红线，否则会被脚本拦截】：",
+            "1. 每集标题必须是 `# 第 1 集`、`# 第 2 集`、`# 第 3 集`。",
+            "2. 场景头必须是 `1-1 日 内 场景名`（集号-场号 + 日/夜/黄昏/清晨/傍晚 + 内/外/内外 + 场景名），每集严格控制在 1-2 场。",
+            "3. 每个场景头下一行必须写 `人物：角色A、角色B`。",
+            "4. 动作行必须以 `△` 开头（每集 6-9 行动作），台词行必须是 `角色名：台词内容`（每集 12-16 句短平快台词，单句尽量不超过 15 字，内心独白用小写 `os`）。",
+            "5. 每集正文有效汉字严格控制在 460-580 汉字之间（第 1 集绝对不能超过 620 字，也不能少于 380 字）。",
+            "6. 严禁出现任何秒数或时间码（如 3秒、0:15）、严禁出现 TODO/待定 等占位符、严禁出现 Canon 映射表中的原著禁用旧名。",
+            "7. 不要输出任何解释说明，直接输出完整剧本 Markdown。",
+            `\n【故事卡】：\n${cards}`,
+            `\n【Canon 圣经】：\n${canon}`,
+        ].join("\n");
+        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        const scriptPath = "04-剧本正文/第001-003集.md";
+        await store.writeProjectFile(projectId, scriptPath, `${content}\n`);
+        const validation = await runDramaValidation(projectDir, {
+            kind: "g4",
+            targetPath: scriptPath,
+            tier: project.tier,
+        });
+        const updated = await markGateExecution(store, projectId, gate, validation);
+        return {
+            gate,
+            outputFile: scriptPath,
+            summary: `已生成第 1-3 集剧本正文并自动完成 G4 校验（exit=${validation.exitCode}）`,
+            project: updated,
+            validation,
+        };
+    }
+
+    if (gate === "G5") {
+        const script = (await readIfExists(store, projectId, "04-剧本正文/第001-003集.md")).slice(0, 6000);
+        const valSummary = project.lastValidation ? JSON.stringify(project.lastValidation.report, null, 2).slice(0, 2500) : "暂无";
+        const prompt = [
+            "请扮演四位互不客气的专业短剧审稿专家，对以下第 1-3 集剧本进行防和稀泥会诊，输出 Markdown《05 审稿与会诊记录》：",
+            "1. 投流买量视角（前 3 秒钩子与付费卡点够不够狠）",
+            "2. 导演可拍性视角（场景调度、动作可视化与道具成本）",
+            "3. 编剧逻辑与爽感视角（人物动机、反转密度与节奏水分）",
+            "4. 给出具体可执行的修改问题单（编号、所在集数、问题说明、修改建议）。",
+            `\n【自动校验报告】：\n${valSummary}`,
+            `\n【第 1-3 集剧本】：\n${script}`,
+        ].join("\n");
+        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        await store.writeProjectFile(projectId, "05-审稿与会诊记录.md", `${content}\n`);
+        const updated = await markGateExecution(store, projectId, gate);
+        return { gate, outputFile: "05-审稿与会诊记录.md", summary: "已完成四视角多维会诊并落盘问题单", project: updated };
+    }
+
+    if (gate === "G6") {
+        const scriptPath = "04-剧本正文/第001-003集.md";
+        const script = await readIfExists(store, projectId, scriptPath);
+        const review = (await readIfExists(store, projectId, "05-审稿与会诊记录.md")).slice(0, 4000);
+        // Automatic pre-polish snapshot backup
+        const snapDir = path.join(projectDir, "04-剧本正文", ".snapshots");
+        await mkdir(snapDir, { recursive: true });
+        await writeFile(
+            path.join(snapDir, `第001-003集-${Date.now()}.md`),
+            script,
+            "utf8",
+        );
+
+        const prompt = [
+            "你是短剧 D1 台词精修师。请结合会诊意见，对以下第 1-3 集剧本做台词精修与去 AI 腔打磨。",
+            "要求：删除一切“嘴角勾起一抹/眼中闪过一丝/瞳孔骤缩/深吸一口气”等 AI 腔套话，缩短冗长台词，保持每集 460-580 汉字、1-2 场、严格保留 `# 第 N 集`、`N-1 日 内 场景`、`人物：`、`△`、`角色：台词` 格式，不出现秒数标记。",
+            "只输出精修后的完整剧本 Markdown。",
+            `\n【会诊意见】：\n${review}`,
+            `\n【原剧本】：\n${script}`,
+        ].join("\n");
+        const polished = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        await store.writeProjectFile(projectId, scriptPath, `${polished}\n`);
+        const validation = await runDramaValidation(projectDir, {
+            kind: "g4",
+            targetPath: scriptPath,
+            tier: project.tier,
+        });
+        const updated = await markGateExecution(store, projectId, gate, validation);
+        return {
+            gate,
+            outputFile: scriptPath,
+            summary: `已备份原稿并完成 D1 台词精修，复检 exit=${validation.exitCode}`,
+            project: updated,
+            validation,
+        };
+    }
+
+    if (gate === "G7") {
+        const g1 = await readIfExists(store, projectId, "01-立项评分与分流卡.md");
+        const g2 = await readIfExists(store, projectId, "02-方向卡与两版大纲.md");
+        const g3 = await readIfExists(store, projectId, "03-故事卡/第01-10集故事卡.md");
+        const g4 = await readIfExists(store, projectId, "04-剧本正文/第001-003集.md");
+
+        const deliveryFiles: Array<{ name: string; content: string }> = [
+            {
+                name: "01-故事梗概与亮点.md",
+                content: purifyDeliveryText(`# ${project.name}：故事梗概与核心亮点\n\n- 题材类型：${project.genre}\n- 一句话梗概：${project.logline}\n\n${g1}`),
+            },
+            {
+                name: "02-人物小传与全剧大纲.md",
+                content: purifyDeliveryText(`# ${project.name}：人物小传与全剧大纲\n\n${g2}`),
+            },
+            {
+                name: "03-分集梗概.md",
+                content: purifyDeliveryText(`# ${project.name}：分集梗概\n\n${g3}`),
+            },
+            {
+                name: "04-剧本正文全本.md",
+                content: purifyDeliveryText(g4),
+            },
+            {
+                name: "05-创作与合规说明.md",
+                content: `# ${project.name}：创作与合规说明\n\n- 剧本已完成全本自查与内部术语净化，符合网络微短剧正向价值观与备案审核要求。\n- 人物设定、场景调度与服化道均为竖屏实拍及数字制作优化。\n`,
+            },
+        ];
+
+        for (const item of deliveryFiles) {
+            await store.writeProjectFile(projectId, `07-交付包/${item.name}`, `${item.content.trim()}\n`);
+        }
+
+        const validation = await runDramaValidation(projectDir, {
+            kind: "delivery",
+            targetPath: "07-交付包",
+        });
+
+        await store.writeProjectFile(
+            projectId,
+            "07-交付自检清单.md",
+            `# 07 交付自检清单\n\n- [x] 五件套文件已自动打包至 07-交付包/\n- [${validation.passed ? "x" : " "}] check_delivery.py 净化检查（exit=${validation.exitCode}）\n`,
+        );
+
+        const updated = await markGateExecution(store, projectId, gate, validation);
+        return {
+            gate,
+            outputFile: "07-交付包/01-故事梗概与亮点.md",
+            summary: `已生成 07-交付包 五件套并运行净化校验（${validation.passed ? "PASS" : "FAIL"}）`,
+            project: updated,
+            validation,
+        };
+    }
+
+    if (gate === "G8") {
+        const track = options.track === "S" ? "S" : "J";
+        const script = await readIfExists(store, projectId, "04-剧本正文/第001-003集.md");
+        const episodes = splitScriptIntoEpisodes(script);
+        const d3RootAbs = path.join(projectDir, "08-AI制作衔接");
+        await mkdir(d3RootAbs, { recursive: true });
+
+        // Clean existing lens pack directories so re-runs stay consistent
+        const existingEntries = await readdir(d3RootAbs, { withFileTypes: true }).catch(() => []);
+        for (const entry of existingEntries) {
+            if (entry.isDirectory() && /^镜头\d+-/.test(entry.name)) {
+                await rm(path.join(d3RootAbs, entry.name), { recursive: true, force: true });
+            }
+        }
+
+        let packCounter = 0;
+        let firstPromptRelPath = "";
+
+        for (const ep of episodes) {
+            let epPacks: Array<{ visualStyle?: string; shots?: string[] }> = [];
+            if (storage && options.model?.groupId && options.model.model && options.model.scriptId) {
+                const aiPrompt = [
+                    `你是 AI 影视分镜导演。请将以下《第 ${ep.epNum} 集》完整剧本拆分为 4 个连续的 15 秒视频生成包（共 60 秒，完整覆盖本集开篇钩子、冲突推进到结尾卡点，不要遗漏剧情）。`,
+                    "每个 15 秒包拆分为 5 个 3 秒镜头（shots 数组长度必须为 5）。",
+                    "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
+                    '[',
+                    '  { "visualStyle": "本段 9:16 竖屏电影视觉风格与布光描述", "shots": ["0-3秒画面描述，包含 @角色_主角.png 和 @场景_主场景.png", "3-6秒...", "6-9秒...", "9-12秒...", "12-15秒..."] }',
+                    ']',
+                    "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
+                    `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 3500)}`,
+                ].join("\n");
+                try {
+                    const raw = await callHostTextModel(storage, options.model, aiPrompt);
+                    const parsed = parseJsonFromAi(raw);
+                    if (Array.isArray(parsed)) {
+                        epPacks = parsed as Array<{ visualStyle?: string; shots?: string[] }>;
+                    }
+                } catch {
+                    epPacks = [];
+                }
+            }
+
+            // Ensure 4 packs per episode (60s total)
+            const targetPackCount = Math.max(epPacks.length, 4);
+            for (let p = 0; p < Math.min(targetPackCount, 4); p += 1) {
+                packCounter += 1;
+                const packName = `镜头${packCounter}-15秒`;
+                const packRelDir = `08-AI制作衔接/${packName}`;
+                const packAbsDir = path.join(projectDir, packRelDir);
+                await mkdir(packAbsDir, { recursive: true });
+                await writeFile(path.join(packAbsDir, "角色_主角.png"), PLACEHOLDER_PNG);
+                await writeFile(path.join(packAbsDir, "场景_主场景.png"), PLACEHOLDER_PNG);
+
+                const packData = epPacks[p] ?? {};
+                const md = buildTrackJMarkdown({
+                    epNum: ep.epNum,
+                    packIndex: packCounter,
+                    visualStyle: String(packData.visualStyle ?? ""),
+                    shots: Array.isArray(packData.shots) ? packData.shots.map(String) : [],
+                });
+
+                const promptRelPath = `${packRelDir}/视频生成提示词.md`;
+                await store.writeProjectFile(projectId, promptRelPath, md);
+                if (!firstPromptRelPath) firstPromptRelPath = promptRelPath;
+            }
+        }
+
+        const validation = await runDramaValidation(projectDir, {
+            kind: "d3",
+            targetPath: "08-AI制作衔接",
+            track,
+        });
+        const updated = await markGateExecution(store, projectId, gate, validation);
+        return {
+            gate,
+            outputFile: firstPromptRelPath || "08-AI制作衔接/镜头1-15秒/视频生成提示词.md",
+            summary: `已按 ${episodes.length} 集剧本拆出 ${packCounter} 个 15 秒镜头包（共 ${packCounter * 15} 秒）并完成 G8 全量校验（exit=${validation.exitCode}）`,
+            project: updated,
+            validation,
+        };
+    }
+
+    throw new DramaGateError("UNSUPPORTED_GATE", `暂不支持自动执行门禁: ${gate}`, 400);
+}

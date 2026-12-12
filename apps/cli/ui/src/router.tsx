@@ -5,6 +5,8 @@ import UserLayout from "@infinite-canvas/workbench/layouts/user-layout";
 import AssetsPage from "@infinite-canvas/workbench/pages/assets";
 import CanvasPage from "@infinite-canvas/workbench/pages/canvas";
 import CanvasProjectPage from "@infinite-canvas/workbench/pages/canvas/project";
+import DramaStudioPage from "@infinite-canvas/workbench/pages/drama";
+import DramaProjectPage from "@infinite-canvas/workbench/pages/drama/project";
 import CreatePage from "@infinite-canvas/workbench/pages/create";
 import CreateHistoryPage from "@infinite-canvas/workbench/pages/create/history";
 import HomePage from "@infinite-canvas/workbench/pages/home";
@@ -25,6 +27,8 @@ export const router = createBrowserRouter([
             { path: "/create", element: <CreatePage /> },
             { path: "/assets", element: <AssetsPage /> },
             { path: "/prompts", element: <PromptsPage /> },
+            { path: "/drama", element: <DramaStudioPage /> },
+            { path: "/drama/:projectId", element: <DramaProjectPage /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
             { path: "*", element: <NotFound /> },
