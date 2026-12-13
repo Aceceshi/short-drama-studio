@@ -77,6 +77,9 @@ export interface DramaProjectState {
     name: string;
     sourceMode: DramaSourceMode;
     tier: DramaTier;
+    direction?: string;
+    episodeCount?: number;
+    specialApprover?: string;
     genre: string;
     logline: string;
     canonVersion: string;
@@ -126,6 +129,7 @@ export interface AvailableTextModel {
 
 export interface GateTransitionInput {
     action: "start" | "go" | "recycle" | "unfreeze";
+    direction?: string;
     note?: string;
     targetGate?: GateId;
     category?: string;

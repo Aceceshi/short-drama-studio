@@ -1,7 +1,7 @@
 import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
 import { sha256 } from "@infinite-canvas/shared/utils/sha256";
 import { d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
@@ -246,6 +246,15 @@ export default function DramaProjectPage() {
     const [editorContent, setEditorContent] = useState("");
     const [fileReadOnly, setFileReadOnly] = useState(false);
     const [dirty, setDirty] = useState(false);
+    const [direction, setDirection] = useState("");
+    const [approver, setApprover] = useState("");
+    const requestId = useRef(0);
+    useEffect(() => {
+        if (!dirty) return;
+        const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+        window.addEventListener("beforeunload", warn);
+        return () => window.removeEventListener("beforeunload", warn);
+    }, [dirty]);
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -270,11 +279,18 @@ export default function DramaProjectPage() {
     const [showWarnings, setShowWarnings] = useState(false);
     const [reportModalOpen, setReportModalOpen] = useState(false);
 
+    const working = saving || busyGate || runningGateStep || extracting || autofixing || validating || openingCanvas;
+    const blocked = () => {
+        if (dirty) setMessage({ type: "err", text: "请先保存或放弃当前修改" });
+        return dirty || working;
+    };
     const openFile = useCallback(
         async (filePath: string) => {
             if (!projectId || !filePath) return;
             try {
+                const ticket = ++requestId.current;
                 const res = await readDramaFile(projectId, filePath);
+                if (ticket !== requestId.current) return;
                 setSelectedFile(res.file.path);
                 setEditorContent(res.file.content);
                 setFileReadOnly(res.file.readOnly);
@@ -313,6 +329,8 @@ export default function DramaProjectPage() {
             const res = await getDramaProject(projectId);
             setProject(res.project);
             setFiles(res.files);
+            setDirection(res.project.direction ?? "");
+            setEpisodeCount(String(res.project.episodeCount ?? 10));
             setSelectedGate(res.project.activeGate);
             setRecycleTarget(res.project.activeGate);
             if (res.project.d3Track) setD3Track(res.project.d3Track);
@@ -347,6 +365,7 @@ export default function DramaProjectPage() {
     );
 
     const handleSelectGate = (gid: GateId) => {
+        if (blocked()) return;
         setSelectedGate(gid);
         setRecycleTarget(gid);
         setShowRecycleBox(false);
@@ -360,7 +379,7 @@ export default function DramaProjectPage() {
         try {
             await writeDramaFile(projectId, selectedFile, editorContent);
             setDirty(false);
-            if (selectedFile === "06-Canon圣经与伏笔台账.md" || selectedFile.startsWith("08-AI制作衔接/")) {
+            {
                 try {
                     const [saved, refreshed] = await Promise.all([
                         readDramaFile(projectId, selectedFile),
@@ -391,6 +410,7 @@ export default function DramaProjectPage() {
     };
 
     const handleExtractSummary = async () => {
+        if (blocked()) return;
         if (!project) return;
         if (!selectedModel) {
             setMessage({ type: "err", text: "请先在右上角「设置 → 渠道」配置一个文本模型" });
@@ -419,10 +439,11 @@ export default function DramaProjectPage() {
         }
     };
 
-    const handleRunGateStep = async () => {
+    const handleRunGateStep = async (acceptDraft = false) => {
+        if (blocked()) return;
         if (!project) return;
         const cfg = GATE_STEP_CONFIG[selectedGate];
-        if (cfg.needsModel && !selectedModel) {
+        if (!acceptDraft && cfg.needsModel && !selectedModel) {
             setMessage({ type: "err", text: "请先在右上角「设置 → 渠道」配置一个文本模型" });
             return;
         }
@@ -430,6 +451,8 @@ export default function DramaProjectPage() {
         setMessage(null);
         try {
             const res = await runDramaGateStep(project.id, selectedGate, {
+                acceptDraft,
+                specialApprover: approver,
                 episodeCount: selectedGate === "G3" ? Number(episodeCount) : undefined,
                 model: selectedModel
                     ? { groupId: selectedModel.groupId, model: selectedModel.model, scriptId: selectedModel.scriptId }
@@ -452,6 +475,7 @@ export default function DramaProjectPage() {
     };
 
     const handleAutofix = async () => {
+        if (blocked()) return;
         if (!project) return;
         if (!selectedModel) {
             setMessage({ type: "err", text: "自动返修需要文本模型，请先在右上角「设置 → 渠道」配置" });
@@ -480,6 +504,7 @@ export default function DramaProjectPage() {
     };
 
     const handleRunValidation = async (kind: ValidationKind) => {
+        if (blocked()) return;
         if (!project) return;
         setValidating(true);
         setMessage(null);
@@ -509,12 +534,14 @@ export default function DramaProjectPage() {
     };
 
     const handleGateAction = async (action: "start" | "go" | "recycle" | "unfreeze") => {
+        if (blocked()) return;
         if (!project) return;
         setBusyGate(true);
         setMessage(null);
         try {
             const res = await transitionDramaGate(project.id, selectedGate, {
                 action,
+                direction: selectedGate === "G2" ? direction : undefined,
                 note: action === "recycle" || action === "unfreeze" ? recycleReason.trim() : undefined,
                 targetGate: action === "recycle" ? recycleTarget : undefined,
                 approver: action === "unfreeze" ? unfreezeApprover : undefined,
@@ -753,7 +780,7 @@ export default function DramaProjectPage() {
             const createdScriptEpisodes = new Set<number>();
 
             const duration = loadedPacks[0].packName.endsWith("-30秒") ? 30 : 15;
-            const packsPerEp = duration === 30 ? 2 : 4;
+            const packsPerEp = (project.tier === "2min" ? 120 : 60) / duration;
             loadedPacks.forEach((pack, index) => {
                 const epNum = Math.floor(index / packsPerEp) + 1;
                 const shotInEp = (index % packsPerEp) + 1;
@@ -873,6 +900,7 @@ export default function DramaProjectPage() {
     }, [d3Track, files, navigate, openingCanvas, project]);
 
     const handleNextStep = async () => {
+        if (blocked()) return;
         if (!activeGateRecord || !canClickNextStep) return;
         if (activeGateRecord.status === "IN_PROGRESS" || activeGateRecord.status === "RECYCLE") {
             await handleGateAction("go");
@@ -908,7 +936,7 @@ export default function DramaProjectPage() {
                 <p>未能加载短剧项目</p>
                 <button
                     type="button"
-                    onClick={() => navigate("/drama")}
+                    onClick={() => !blocked() && navigate("/drama")}
                     className="rounded-md border border-border px-3 py-1.5 text-foreground hover:bg-accent"
                 >
                     返回短剧大厅
@@ -936,7 +964,7 @@ export default function DramaProjectPage() {
                     <div className="flex items-center gap-3">
                         <button
                             type="button"
-                            onClick={() => navigate("/drama")}
+                            onClick={() => !blocked() && navigate("/drama")}
                             className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-foreground hover:bg-accent"
                         >
                             <ArrowLeft className="h-3.5 w-3.5" />
@@ -944,7 +972,7 @@ export default function DramaProjectPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => navigate("/create")}
+                            onClick={() => !blocked() && navigate("/create")}
                             className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                         >
                             <Sparkles className="h-3.5 w-3.5" />
@@ -952,7 +980,7 @@ export default function DramaProjectPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => navigate("/assets")}
+                            onClick={() => !blocked() && navigate("/assets")}
                             className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                         >
                             <span>我的资产</span>
@@ -990,7 +1018,7 @@ export default function DramaProjectPage() {
                             </button>
                             <button
                                 type="button"
-                                disabled={openingCanvas || !project.gates.G8.validationPassed}
+                                disabled={dirty || working || !project.gates.G8.validationPassed}
                                 onClick={() => void handleOpenD3Canvas()}
                                 className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                             >
@@ -1059,7 +1087,7 @@ export default function DramaProjectPage() {
                                 type="button"
                                 title={item.path}
                                 disabled={item.isPlaceholder}
-                                onClick={() => void openFile(item.path)}
+                                onClick={() => { if (!blocked()) void openFile(item.path); }}
                                 className={`mb-1 flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs ${
                                     selectedFile === item.path
                                         ? "bg-accent font-medium text-foreground"
@@ -1081,7 +1109,9 @@ export default function DramaProjectPage() {
                     <div className="flex items-center justify-between border-b border-border px-4 py-2">
                         <div className="flex items-center gap-2 text-xs text-foreground">
                             <span className="font-medium">{selectedFile || "请选择左侧文件"}</span>
-                            {dirty && <span className="text-amber-500">● 未保存</span>}
+                            {dirty && <button className="text-amber-600" onClick={() => {
+                                if (window.confirm("放弃未保存修改并重新读取文件？")) void openFile(selectedFile);
+                            }}>未保存 · 放弃修改</button>}
                             {fileReadOnly && (
                                 <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[11px] text-blue-600 dark:text-blue-400">
                                     D3 物理只读锁定
@@ -1090,7 +1120,7 @@ export default function DramaProjectPage() {
                         </div>
                         <button
                             type="button"
-                            disabled={!selectedFile || fileReadOnly || !dirty || saving}
+                            disabled={!selectedFile || fileReadOnly || !dirty || working}
                             onClick={() => void handleSaveFile()}
                             className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
                         >
@@ -1100,9 +1130,10 @@ export default function DramaProjectPage() {
                     </div>
                     <textarea
                         value={editorContent}
-                        readOnly={fileReadOnly}
+                        readOnly={fileReadOnly || working}
                         onChange={(e) => {
                             setEditorContent(e.target.value);
+                            requestId.current++;
                             setDirty(true);
                         }}
                         className="min-h-0 flex-1 resize-none bg-background p-4 font-mono text-xs leading-6 text-foreground outline-none"
@@ -1130,6 +1161,20 @@ export default function DramaProjectPage() {
                                 </p>
                             )}
 
+                            {project.direction && <p className="mt-2 text-xs">已锁定方向 · {project.direction}</p>}
+                            {selectedGate === "G2" && !project.direction && <label className="mt-3 grid gap-2 text-xs">
+                                放行时锁定创作方向
+                                <select className="rounded border bg-background p-2" value={["", "方向 A", "方向 B"].includes(direction) ? direction : "融合"} onChange={e => setDirection(e.target.value)}>
+                                    <option value="">请选择方向</option><option>方向 A</option><option>方向 B</option><option>融合</option>
+                                </select>
+                                <input className="rounded border bg-background p-2" placeholder="也可填写融合或自定义要求" value={direction} onChange={e => setDirection(e.target.value)} />
+                            </label>}
+                            {selectedGate === "G4" && project.tier === "2min" && !project.specialApprover &&
+                                <label className="mt-3 grid gap-2 text-xs">专项审批 v1 · 全剧每集 120 秒，8 × 15 秒或 4 × 30 秒。填写审批人并执行即确认批准。
+                                    <input className="rounded border bg-background p-2" placeholder="审批人" value={approver} onChange={e => setApprover(e.target.value)} />
+                                </label>}
+                            {selectedFile === `修订草稿/${selectedGate}.md` && activeGateRecord.status !== "GO" &&
+                                <button className="mt-3 rounded border p-2 text-xs" disabled={dirty || working} onClick={() => void handleRunGateStep(true)}>重新校验并采用草稿（备份原稿）</button>}
                             {selectedGate === "G3" && activeGateRecord.status !== "LOCKED" && (
                                 <label className="mt-3 flex items-center gap-2 text-xs">
                                     目标集数（至少 3 集）
@@ -1169,7 +1214,7 @@ export default function DramaProjectPage() {
                             )}
 
                             {/* 仅 G1 显示发剧本提炼入口 */}
-                            {selectedGate === "G1" && activeGateRecord.status !== "LOCKED" && (
+                            {selectedGate === "G1" && activeGateRecord.status !== "GO" && (
                                 <div className="mt-3 rounded-md border border-border bg-background/60 p-2.5">
                                     <div className="flex items-center justify-between">
                                         <span className="text-[11px] font-medium text-foreground">导入剧本并提炼题材梗概</span>
@@ -1213,8 +1258,8 @@ export default function DramaProjectPage() {
                                         onChange={(e) => setD3ShotDuration(Number(e.target.value) === 30 ? 30 : 15)}
                                         className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
                                     >
-                                        <option value={15}>15 秒 / 分镜（每集 4 个分镜）</option>
-                                        <option value={30}>30 秒 / 分镜（每集 2 个分镜）</option>
+                                        <option value={15}>15 秒 / 分镜（每集 {project.tier === "2min" ? 8 : 4} 个分镜）</option>
+                                        <option value={30}>30 秒 / 分镜（每集 {project.tier === "2min" ? 4 : 2} 个分镜）</option>
                                     </select>
                                 </div>
                             )}
@@ -1323,7 +1368,7 @@ export default function DramaProjectPage() {
                                         <p className="text-[11px] text-muted-foreground">{stepConfig.desc}</p>
                                         <button
                                             type="button"
-                                            disabled={runningGateStep || (stepConfig.needsModel && !selectedModel)}
+                                            disabled={working || dirty || activeGateRecord.status === "GO" || (stepConfig.needsModel && !selectedModel)}
                                             onClick={() => void handleRunGateStep()}
                                             className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
                                         >

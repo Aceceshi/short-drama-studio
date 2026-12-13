@@ -104,6 +104,9 @@ export interface DramaProjectState {
     name: string;
     sourceMode: DramaSourceMode;
     tier: DramaTier;
+    direction?: string;
+    episodeCount?: number;
+    specialApprover?: string;
     genre: string;
     logline: string;
     canonVersion: string;
@@ -216,6 +219,8 @@ export function runDramaGateStep(
     gate: GateId,
     payload: {
         episodeCount?: number;
+        specialApprover?: string;
+        acceptDraft?: boolean;
         model?: { groupId: string; model: string; scriptId: string };
         track?: "J" | "S";
         shotDuration?: 15 | 30;
@@ -263,6 +268,7 @@ export function transitionDramaGate(
     gate: GateId,
     payload: {
         action: "start" | "go" | "recycle" | "unfreeze";
+    direction?: string;
         note?: string;
         targetGate?: GateId;
         category?: string;

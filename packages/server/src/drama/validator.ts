@@ -145,6 +145,14 @@ export async function runDramaValidation(
                 "--report-json",
                 reportJsonPath,
             ];
+            if (options.tier === "2min") {
+                const config = path.join(projectDir, ".tier.json");
+                if (await fileExists(config)) {
+                    const { approver, date } = JSON.parse(await readFile(config, "utf8"));
+                    if (approver && date) args.push("--special-approval", "已批准", "--special-config", config,
+                        "--special-ver", "v1", "--special-approver", approver, "--special-date", date, "--special-scope", "本项目全部两分钟剧集");
+                }
+            }
             if (await fileExists(canonAbs)) {
                 canon = await readFile(canonAbs, "utf8");
                 args.push("--canon", canonAbs);

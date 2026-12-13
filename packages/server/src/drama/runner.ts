@@ -1,5 +1,6 @@
 import { buildTimeSlots, d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { mkdir, mkdtemp, readdir, rename, rmdir, writeFile } from "node:fs/promises";
+import { checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
 import { requireD3Spend } from "./spend.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
 import { CANON_FILE, NAME_HEADER, syncNames } from "./canon.js";
@@ -21,6 +22,8 @@ export interface ModelSelection {
 
 export interface GateRunOptions {
     episodeCount?: number;
+    specialApprover?: string;
+    acceptDraft?: boolean;
     model?: ModelSelection;
     track?: "J" | "S";
     shotDuration?: 15 | 30;
@@ -143,10 +146,13 @@ export async function autofixGateValidation(
 
     if (gate === "G4" || gate === "G6") {
         const scriptPath = "04-剧本正文/剧本正文.md";
-        const script = await readIfExists(store, projectId, scriptPath);
+        const original = await readIfExists(store, projectId, scriptPath);
+        const draft = gate === "G6" ? await readIfExists(store, projectId, "修订草稿/G6.md") : "";
+        const script = draft || original;
         const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
-        const currentVal = await runDramaValidation(projectDir, { kind: "g4", targetPath: scriptPath, tier: project.tier });
+        const currentVal = await runDramaValidation(projectDir, { kind: "g4", targetPath: draft ? "修订草稿/G6.md" : scriptPath, tier: project.tier });
         if (currentVal.passed) {
+            if (gate === "G6") throw new DramaGateError("REVIEW", "请审阅并采用精修草稿", 409);
             const updated = await markGateExecution(store, projectId, gate, currentVal);
             return { gate, outputFile: scriptPath, summary: "当前正文已通过 G4 校验，无需返修", project: updated, validation: currentVal };
         }
@@ -162,16 +168,7 @@ export async function autofixGateValidation(
             `\n【待修复剧本】：\n${script}`,
         ].join("\n");
         const fixed = stripMarkdownFence(await callHostTextModel(storage, options.model, prompt));
-        await store.writeProjectFile(projectId, scriptPath, `${fixed}\n`);
-        const nextVal = await runDramaValidation(projectDir, { kind: "g4", targetPath: scriptPath, tier: project.tier });
-        const updated = await markGateExecution(store, projectId, gate, nextVal);
-        return {
-            gate,
-            outputFile: scriptPath,
-            summary: `已按校验报告自动返修正文并复检（exit=${nextVal.exitCode}，${nextVal.passed ? "通过" : "仍有拦截"}）`,
-            project: updated,
-            validation: nextVal,
-        };
+        return reviewDraft(store, project, gate, original, fixed);
     }
 
     if (gate === "G8") {
@@ -383,6 +380,7 @@ export async function runGateStep(
     if (!gateRec) {
         throw new DramaGateError("INVALID_GATE", `未知门禁: ${gate}`, 400);
     }
+    if (gateRec.status === "GO") throw new DramaGateError("GATE_ALREADY_PASSED", "已放行，请先返工", 409);
     if (gateRec.status === "LOCKED") {
         throw new DramaGateError("GATE_LOCKED", `门禁 ${gate} 尚未解锁，请先完成并放行前置门禁（G8 需在 G7B 放行后点击启动施工）`, 409);
     }
@@ -400,6 +398,21 @@ export async function runGateStep(
 
     const generateText = textModel ?? ((prompt: string) => callHostTextModel(requireStorage(), options.model, prompt));
     const projectDir = store.getProjectDir(projectId);
+
+    const seconds = project.tier === "2min" ? 120 : 60;
+    const checkpoint = checkpoints(projectDir, [gate, gateRec.updatedAt, project.totalRecycleCount, options.model, options.track, seconds], generateText);
+    if (options.acceptDraft && (gate === "G4" || gate === "G6")) {
+        return reviewDraft(store, project, gate, (await store.readProjectFile(projectId, scriptFile)).content);
+    }
+    if (gate === "G4" && seconds === 120 && !project.specialApprover) {
+        const approver = typeof options.specialApprover === "string" && options.specialApprover.trim();
+        if (!approver) throw new DramaGateError("APPROVAL", "两分钟档需先填写审批人并确认专项参数", 409);
+        await saveText(path.join(projectDir, ".tier.json"), JSON.stringify({
+            approver, date: new Date().toISOString(), seconds, scope: "全剧", version: "v1", shots: [15, 30],
+        }));
+        project.specialApprover = approver;
+        await store.saveProject(project);
+    }
 
     if (gate === "G1") {
         const rawSource = (await readIfExists(store, projectId, "00-原始源文本.md")).slice(0, 10000);
@@ -545,18 +558,27 @@ export async function runGateStep(
     }
 
     if (gate === "G5") {
-        const script = (await readIfExists(store, projectId, "04-剧本正文/剧本正文.md")).slice(0, 6000);
-        const valSummary = project.lastValidation ? JSON.stringify(project.lastValidation.report, null, 2).slice(0, 2500) : "暂无";
-        const prompt = [
-            "请扮演四位互不客气的专业短剧审稿专家，对以下完整剧本进行防和稀泥会诊，输出 Markdown《05 审稿与会诊记录》：",
-            "1. 投流买量视角（前 3 秒钩子与付费卡点够不够狠）",
-            "2. 导演可拍性视角（场景调度、动作可视化与道具成本）",
-            "3. 编剧逻辑与爽感视角（人物动机、反转密度与节奏水分）",
-            "4. 给出具体可执行的修改问题单（编号、所在集数、问题说明、修改建议）。",
-            `\n【自动校验报告】：\n${valSummary}`,
-            `\n【剧本正文】：\n${script}`,
-        ].join("\n");
-        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        const episodes = writingEpisodes((await store.readProjectFile(projectId, scriptFile)).content);
+        if (!episodes.length) throw new DramaGateError("EMPTY", "正文为空");
+        const reports: string[] = [];
+        for (let i = 0; i < episodes.length;) {
+            const end = i + writingBatchSize(episodes.length - i);
+            const script = episodes.slice(i, end).join("\n");
+            const valSummary = project.lastValidation ? JSON.stringify(project.lastValidation.report, null, 2).slice(0, 2500) : "暂无";
+            const prompt = [
+                "请扮演四位互不客气的专业短剧审稿专家，对以下批次进行防和稀泥会诊，输出 Markdown《05 审稿与会诊记录》：",
+                "1. 投流买量视角（前 3 秒钩子与付费卡点够不够狠）",
+                "2. 导演可拍性视角（场景调度、动作可视化与道具成本）",
+                "3. 编剧逻辑与爽感视角（人物动机、反转密度与节奏水分）",
+                "4. 连贯性视角（人物认知与伏笔回收）。给出具体可执行的修改问题单（编号、所在集数、问题说明、修改建议）。",
+                `\n【自动校验报告】：\n${valSummary}`,
+                `\n【剧本正文】：\n${script}`,
+            ].join("\n");
+            const result = await checkpoint(prompt);
+            reports.push(`## 第 ${i+1}–${end} 集\n${result}`);
+            i = end;
+        }
+        const content = reports.join("\n\n");
         await store.writeProjectFile(projectId, "05-审稿与会诊记录.md", `${content}\n`);
         const updated = await markGateExecution(store, projectId, gate);
         return { gate, outputFile: "05-审稿与会诊记录.md", summary: "已完成四视角多维会诊并落盘问题单", project: updated };
@@ -565,38 +587,20 @@ export async function runGateStep(
     if (gate === "G6") {
         const scriptPath = "04-剧本正文/剧本正文.md";
         const script = await readIfExists(store, projectId, scriptPath);
-        const review = (await readIfExists(store, projectId, "05-审稿与会诊记录.md")).slice(0, 4000);
-        // Automatic pre-polish snapshot backup
-        const snapDir = path.join(projectDir, "04-剧本正文", ".snapshots");
-        await mkdir(snapDir, { recursive: true });
-        await writeFile(
-            path.join(snapDir, `剧本正文-${Date.now()}.md`),
-            script,
-            "utf8",
-        );
-
-        const prompt = [
-            "你是短剧 D1 台词精修师。请结合会诊意见，对以下完整剧本做台词精修与去 AI 腔打磨。",
-            "要求：删除一切“嘴角勾起一抹/眼中闪过一丝/瞳孔骤缩/深吸一口气”等 AI 腔套话，缩短冗长台词，保持每集 460-580 汉字、1-2 场、严格保留 `# 第 N 集`、`N-1 日 内 场景`、`人物：`、`△`、`角色：台词` 格式，不出现秒数标记。",
-            "只输出精修后的完整剧本 Markdown。",
-            `\n【会诊意见】：\n${review}`,
-            `\n【原剧本】：\n${script}`,
-        ].join("\n");
-        const polished = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
-        await store.writeProjectFile(projectId, scriptPath, `${polished}\n`);
-        const validation = await runDramaValidation(projectDir, {
-            kind: "g4",
-            targetPath: scriptPath,
-            tier: project.tier,
-        });
-        const updated = await markGateExecution(store, projectId, gate, validation);
-        return {
-            gate,
-            outputFile: scriptPath,
-            summary: `已备份原稿并完成 D1 台词精修，复检 exit=${validation.exitCode}`,
-            project: updated,
-            validation,
-        };
+        const review = (await store.readProjectFile(projectId, "05-审稿与会诊记录.md")).content;
+        const episodes = writingEpisodes(script);
+        const parts: string[] = [];
+        for (let i = 0; i < episodes.length;) {
+            const end = i + writingBatchSize(episodes.length - i);
+            const notes = review.split(/^## 第 (?=\d+–\d+ 集)/m).filter((part, index) => !index || part.startsWith(`${i+1}–${end} 集`));
+            const prompt = [
+                `请精修第 ${i+1} 至 ${end} 集台词，删除套话，保持剧情、人设和场次。每集 ${seconds} 秒，保留 # 第 N 集、场景头、人物：、△、角色：台词。只返回该批正文。`,
+                ...notes, episodes.slice(i, end).join("\n"),
+            ].join("\n");
+            parts.push(stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), i+1, end-i))));
+            i = end;
+        }
+        return reviewDraft(store, project, gate, script, parts.join("\n"));
     }
 
     if (gate === "G7") {
@@ -655,7 +659,7 @@ export async function runGateStep(
 
     if (gate === "G7B") {
         const shotDuration: 15 | 30 = options.shotDuration ?? project.d3ShotDuration ?? 15;
-        const packsPerEp = shotDuration === 30 ? 2 : 4;
+        const packsPerEp = seconds / shotDuration;
         const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
         const episodes = splitScriptIntoEpisodes(script);
         const sections: string[] = [
@@ -674,7 +678,11 @@ export async function runGateStep(
                 "每个分镜正文包含：视觉风格、出场资产（如 @角色_主角.png、@场景_主场景.png）、景别与运镜、画面动作流程、台词与音效。",
                 `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 4000)}`,
             ].join("\n");
-            const raw = await generateText(prompt);
+            const raw = await checkpoint(prompt, text => {
+                const bodies = text.split(/^##\s*分镜\s*\d+[^\n]*/gm).slice(1);
+                if (bodies.length !== packsPerEp || bodies.some(body => !body.trim()))
+                    throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集分镜不完整，请继续执行`, 422);
+            });
             const epMatches = [...raw.matchAll(/(?:^|\n)##\s*分镜\s*\d+[^\n]*/g)];
             if (epMatches.length !== packsPerEp) {
                 throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集应有 ${packsPerEp} 个分镜，实际返回 ${epMatches.length} 个`, 422);
@@ -708,7 +716,7 @@ export async function runGateStep(
         const episodes = splitScriptIntoEpisodes(script);
         if (storyboardMd.trim() || project.d3ShotDuration) {
             const duration = project.d3ShotDuration ?? storyboardSections[0]?.duration;
-            const perEpisode = duration === 30 ? 2 : 4;
+            const perEpisode = seconds / (duration ?? 15);
             if (!duration || storyboardSections.length !== episodes.length * perEpisode ||
                 storyboardSections.some((section, i) => !section.body || section.index !== i + 1 ||
                     section.duration !== duration || section.epNum !== episodes[Math.floor(i / perEpisode)].epNum)) {
@@ -742,14 +750,14 @@ export async function runGateStep(
                     `\n【分镜 ${section.index}（第 ${section.epNum} 集 · ${dur} 秒）】：\n${section.body.slice(0, 3500)}`,
                 ].join("\n");
                 await requireD3Spend(store, projectId);
-                const raw = await generateText(aiPrompt);
-                const parsed = parseJsonFromAi(raw);
-                const packObj = (Array.isArray(parsed) ? parsed[0] : parsed) as { visualStyle?: unknown; shots?: unknown[] } | null;
-                const shots = Array.isArray(packObj?.shots) ? packObj.shots.map(extractShotText).filter(Boolean) : [];
-                if (shots.length < 5) {
-                    throw new DramaGateError("INVALID_STORYBOARD", `分镜 ${section.index} 仅返回 ${shots.length} 条有效分镜段（需 5 条），请重试`, 422);
-                }
-
+                const parsePack = (text: string) => {
+                    const parsed = parseJsonFromAi(text);
+                    const packObj = (Array.isArray(parsed) ? parsed[0] : parsed) as { visualStyle?: unknown; shots?: unknown[] } | null;
+                    const shots = Array.isArray(packObj?.shots) ? packObj.shots.map(extractShotText).filter(Boolean) : [];
+                    if (shots.length !== 5) throw new DramaGateError("INVALID_STORYBOARD", `分镜 ${section.index} 需要 5 条有效分镜段，请重试`, 422);
+                    return { packObj, shots };
+                };
+                const { packObj, shots } = parsePack(await checkpoint(aiPrompt, parsePack));
                 durations.push(dur);
                 const packName = `镜头${durations.length}-${dur}秒`;
                 const packRelDir = `${outputDir}/${packName}`;
@@ -779,10 +787,10 @@ export async function runGateStep(
                 if (!firstPromptRelPath) firstPromptRelPath = promptRelPath;
             }
         } else {
-            const packsPerEp = shotDuration === 30 ? 2 : 4;
+            const packsPerEp = seconds / shotDuration;
             for (const ep of episodes) {
                 const aiPrompt = [
-                    `你是 AI 影视分镜导演。请将以下《第 ${ep.epNum} 集》完整剧本拆分为 ${packsPerEp} 个连续的 ${shotDuration} 秒视频生成包（共 60 秒，完整覆盖本集开篇钩子、冲突推进到结尾卡点，不要遗漏剧情）。`,
+                    `你是 AI 影视分镜导演。请将以下《第 ${ep.epNum} 集》完整剧本拆分为 ${packsPerEp} 个连续的 ${shotDuration} 秒视频生成包（共 ${seconds} 秒，完整覆盖本集开篇钩子、冲突推进到结尾卡点，不要遗漏剧情）。`,
                     "每个包拆分为 5 段镜头（shots 数组长度必须为 5）。",
                     "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
                     "[",
@@ -792,7 +800,10 @@ export async function runGateStep(
                     `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 3500)}`,
                 ].join("\n");
                 await requireD3Spend(store, projectId);
-                const raw = await generateText(aiPrompt);
+                const raw = await checkpoint(aiPrompt, text => {
+                    const packs = parseJsonFromAi(text);
+                    if (!Array.isArray(packs) || packs.length !== packsPerEp) throw new DramaGateError("INVALID_STORYBOARD", "请重试当前集", 422);
+                });
                 const parsed = parseJsonFromAi(raw);
                 if (!Array.isArray(parsed) || parsed.length < packsPerEp) {
                     throw new DramaGateError("INVALID_STORYBOARD", `第 ${ep.epNum} 集分镜模型未返回完整的 ${packsPerEp} 个镜头包，请重试`, 422);

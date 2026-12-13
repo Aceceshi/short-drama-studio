@@ -112,7 +112,8 @@ export function isUpstreamReadOnlyPath(relativePath: string): boolean {
     return /^0[1-7](?:[A-Z])?(?:-|\/|$)/.test(normalized);
 }
 
-function resetForRevalidation(project: DramaProjectState, target: GateId, now: string) {
+export function resetForRevalidation(project: DramaProjectState, target: GateId, now: string) {
+    if (GATE_ORDER.indexOf(target) <= GATE_ORDER.indexOf("G2")) project.direction = undefined;
     project.lastValidation = undefined;
     project.d3SpendAuthorized = false;
     if (target !== "G8") {

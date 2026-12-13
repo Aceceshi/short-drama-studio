@@ -9,7 +9,7 @@ import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
 import { executeModel } from "../models/execute.js";
 import type { FsStorage } from "../storage/fs-storage.js";
-import { applyGateTransition, DramaGateError, GATE_ORDER } from "./gates.js";
+import { applyGateTransition, DramaGateError, GATE_ORDER, resetForRevalidation } from "./gates.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
 import { autofixGateValidation, runGateStep } from "./runner.js";
 import { runDramaValidation } from "./validator.js";
@@ -108,13 +108,13 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
         }),
     );
 
-    async function checkGateWork(id: string, gate: GateId, repair: boolean) {
+    async function checkGateWork(id: string, gate: GateId) {
         const project = await store.getProject(id);
         if (GATE_ORDER.some((key) => project.gates[key].status === "ESCALATED")) {
             throw new DramaGateError("PROJECT_ESCALATED", "请先由人工审批解冻后再执行", 409);
         }
-        if (repair && (project.activeGate !== gate || !["IN_PROGRESS", "RECYCLE"].includes(project.gates[gate].status))) {
-            throw new DramaGateError("GATE_NOT_ACTIVE", "只能返修当前施工中的门禁", 409);
+        if (!project.gates[gate] || (gate !== "G8" && project.activeGate !== gate) || !["IN_PROGRESS", "RECYCLE"].includes(project.gates[gate].status)) {
+            throw new DramaGateError("GATE_NOT_ACTIVE", "仅可执行当前施工步骤，已放行请先返工", 409);
         }
     }
 
@@ -123,9 +123,11 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
         handleRoute(async (req, res) => {
             const id = String(req.params.id);
             const gateId = String(req.params.gate).toUpperCase() as GateId;
-            await checkGateWork(id, gateId, false);
+            await checkGateWork(id, gateId);
             const result = await runGateStep(store, options?.storage, id, gateId, {
                 episodeCount: req.body?.episodeCount,
+                specialApprover: req.body?.specialApprover,
+                acceptDraft: req.body?.acceptDraft === true,
                 model: req.body?.model,
                 track: req.body?.track,
                 shotDuration: req.body?.shotDuration === 30 || req.body?.shotDuration === 15 ? req.body.shotDuration : undefined,
@@ -140,7 +142,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
         handleRoute(async (req, res) => {
             const id = String(req.params.id);
             const gateId = String(req.params.gate).toUpperCase() as GateId;
-            await checkGateWork(id, gateId, true);
+            await checkGateWork(id, gateId);
             const result = await autofixGateValidation(store, options?.storage, id, gateId, {
                 model: req.body?.model,
                 track: req.body?.track,
@@ -157,6 +159,23 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const gateId = String(req.params.gate).toUpperCase() as GateId;
             const current = await store.getProject(id);
             const updated = applyGateTransition(current, gateId, req.body ?? {});
+            if (req.body?.action === "go" && gateId === "G2") {
+                const choice = req.body.direction;
+                if (typeof choice !== "string" || !choice.trim()) throw new DramaGateError("DIRECTION", "请选择并锁定创作方向");
+                updated.direction = choice.trim();
+            }
+            if (req.body?.action === "go" && ["G4", "G6", "G7"].includes(gateId)) {
+                const validation = await runDramaValidation(store.getProjectDir(id), {
+                    kind: gateId === "G7" ? "delivery" : "g4", tier: current.tier,
+                });
+                if (!validation.passed) {
+                    current.gates[gateId].validationPassed = false;
+                    current.lastValidation = validation;
+                    await store.saveProject(current);
+                    throw new DramaGateError("RECHECK", "当前文件复检失败，请查看校验报告", 409);
+                }
+                updated.lastValidation = validation;
+            }
             if (gateId === "G8" && req.body?.action === "go") {
                 const validation = await runDramaValidation(store.getProjectDir(id), { kind: "d3", track: current.d3Track });
                 if (!validation.passed) {
@@ -193,6 +212,26 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const id = String(req.params.id);
             const relPath = String(req.body?.path ?? "");
             const content = String(req.body?.content ?? "");
+            const before = await store.readProjectFile(id, relPath);
+            if (before.path.split("/").some(part => part.startsWith("."))) throw new DramaGateError("PRIVATE", "内部状态只读", 403);
+            const project = await store.getProject(id);
+            const owner = [
+                ["00-", "G1"], ["01-", "G1"], ["01A-", "G1A"], ["02-", "G2"], ["03-", "G3"],
+                ["04-剧本正文/", project.activeGate === "G6" ? "G6" : "G4"],
+                ["05-", "G5"], ["07-", "G7"], ["08-AI制作衔接/文字分镜表.md", "G7B"],
+            ].find(([prefix]) => before.path.startsWith(prefix))?.[1] as GateId | undefined;
+            if (before.content !== content && owner && !before.readOnly) {
+                if (GATE_ORDER.some(key => project.gates[key].status === "ESCALATED")) throw new DramaGateError("FROZEN", "请先解冻", 409);
+                const record = project.gates[owner];
+                if (record.status === "GO") {
+                    resetForRevalidation(project, owner, new Date().toISOString());
+                    record.executed = !before.path.startsWith("00-") && !["G4", "G7B"].includes(owner);
+                }
+                if (before.path.startsWith("00-")) record.executed = false;
+                record.validationPassed = undefined;
+                project.lastValidation = undefined;
+                await store.saveProject(project);
+            }
             const saved = await store.writeProjectFile(id, relPath, content);
             res.json({ ok: true, saved });
         }),
@@ -207,7 +246,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const validation = await runDramaValidation(projectDir, {
                 kind: req.body?.kind,
                 targetPath: req.body?.targetPath,
-                tier: req.body?.tier ?? project.tier,
+                tier: project.tier,
                 track: req.body?.track ?? project.d3Track,
                 maxShotDuration: req.body?.maxShotDuration,
             });
@@ -251,6 +290,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 throw new DramaGateError("MODEL_REQUIRED", "请先在宿主「设置 → 渠道」配置文本模型并选择要使用的模型", 400);
             }
 
+            await checkGateWork(id, "G1");
             let sourceText = String(req.body?.text ?? "").trim();
             const filePath = String(req.body?.filePath ?? "").trim();
             if (!sourceText && filePath) {
@@ -320,7 +360,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
 
             project.genre = genre;
             project.logline = logline;
-            project.gates.G1.executed = true;
+            project.gates.G1.executed = false;
             project.updatedAt = new Date().toISOString();
             await store.saveProject(project);
 
