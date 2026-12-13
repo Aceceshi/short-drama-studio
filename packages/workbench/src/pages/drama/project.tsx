@@ -1,3 +1,4 @@
+import { StageEditor } from "./stage-editor";
 import { lastStage, rememberStage, StudioNav } from "./studio-nav";
 import { ScriptDesk } from "./script-desk";
 import { GenerationControl } from "./generation-control";
@@ -244,6 +245,8 @@ export default function DramaProjectPage() {
     const [project, setProject] = useState<DramaProjectState | null>(null);
     const [files, setFiles] = useState<DramaProjectFileItem[]>([]);
     const [deskOpen, setDeskOpen] = useState(false);
+    const [fileRevision, setFileRevision] = useState(0);
+    const [initialEpisode, setInitialEpisode] = useState<number>();
     const [advanced, setAdvanced] = useState(false);
     const [events, setEvents] = useState<string[]>([]);
     const [logOpen, setLogOpen] = useState(false);
@@ -304,6 +307,7 @@ export default function DramaProjectPage() {
                 if (ticket !== requestId.current) return;
                 fileBase.current = res.file.base;
                 setSelectedFile(res.file.path);
+                setFileRevision(prev => prev + 1);
                 setEditorContent(res.file.content);
                 setFileReadOnly(res.file.readOnly);
                 setDirty(false);
@@ -316,6 +320,10 @@ export default function DramaProjectPage() {
 
     const focusGateFile = useCallback(
         (gate: GateId, fileList: DramaProjectFileItem[], track: "S" | "J") => {
+            requestId.current++;
+            setSelectedFile("");
+            setEditorContent("");
+            setFileReadOnly(true);
             if (gate === "G8") {
                 const first = firstPromptPath(fileList, track);
                 if (first) void openFile(first.path);
@@ -328,8 +336,7 @@ export default function DramaProjectPage() {
                     return;
                 }
             }
-            const fallback = fileList.find((file) => !file.isPlaceholder);
-            if (fallback) void openFile(fallback.path);
+            // 没有阶段产物时保留空态，避免误改其他阶段文件。
         },
         [openFile],
     );
@@ -379,8 +386,9 @@ export default function DramaProjectPage() {
         [selectedModelKey, textModels],
     );
 
-    const handleSelectGate = (gid: GateId) => {
+    const handleSelectGate = (gid: GateId, episode?: number) => {
         if (blocked()) return;
+        setInitialEpisode(episode);
         rememberStage(projectId, gid);
         setDeskOpen(!advanced && gid === "G4");
         setSelectedGate(gid);
@@ -951,13 +959,14 @@ export default function DramaProjectPage() {
 
     if (deskOpen && project) {
         const leave = (gate: GateId, details = false) => {
+            setInitialEpisode(undefined);
             setAdvanced(details);
             setDeskOpen(false);
             setMessage(null);
             void loadProject(gate);
         };
         return <ScriptDesk key={projectId} id={projectId} models={textModels} model={selectedModel}
-            select={setSelectedModelKey} close={() => leave("G4", true)} visit={leave} />;
+            initialEpisode={initialEpisode} select={setSelectedModelKey} close={() => leave("G4", true)} visit={leave} />;
     }
 
     if (loading) {
@@ -994,7 +1003,7 @@ export default function DramaProjectPage() {
             </CanvasDialog>
             {(runningGateStep || autofixing || extracting) && <GenerationControl id={projectId} />}
             {/* 顶部项目头与门禁进度条 */}
-            <div className="flex flex-col gap-3 border-b border-border bg-card/60 px-4 py-3">
+            <div className="flex max-h-[40%] shrink-0 flex-col gap-3 overflow-auto border-b border-border bg-card/60 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <button
@@ -1151,15 +1160,25 @@ export default function DramaProjectPage() {
                 </aside>
 
                 <main className="flex min-h-0 flex-col border-r border-border">
+                    {!advanced && selectedGate === "G4" && <button className="bg-primary p-2 text-sm text-primary-foreground" disabled={working || dirty} onClick={() => setDeskOpen(true)}>返回分集编辑</button>}
+                    {!advanced && <div className="space-y-1 border-b bg-muted/20 px-4 py-3">
+                        <h2 className="font-semibold">{activeGateRecord?.label}</h2>
+                        <p className="text-xs leading-5 text-muted-foreground">
+                            {selectedGate === "G1" ? [SOURCE_MODE_LABELS[project.sourceMode], project.genre, project.logline].filter(Boolean).join(" · ") : stepConfig.desc}
+                        </p>
+                        {!selectedFile && <p className="text-xs text-muted-foreground">
+                            {activeGateRecord?.status === "LOCKED" ? "请先完成前置阶段" : "本阶段暂无文件，可在阶段操作区生成或从左侧选择已有资料。"}
+                        </p>}
+                    </div>}
                     <div className="flex items-center justify-between border-b border-border px-4 py-2">
                         <div className="flex items-center gap-2 text-xs text-foreground">
                             <span className="font-medium">{selectedFile || "请选择左侧文件"}</span>
                             {dirty && <button className="text-amber-600" onClick={() => {
                                 if (window.confirm("放弃未保存修改并重新读取文件？")) void openFile(selectedFile);
                             }}>未保存 · 放弃修改</button>}
-                            {fileReadOnly && (
+                            {selectedFile && fileReadOnly && (
                                 <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[11px] text-blue-600 dark:text-blue-400">
-                                    D3 物理只读锁定
+                                    只读
                                 </span>
                             )}
                         </div>
@@ -1173,17 +1192,18 @@ export default function DramaProjectPage() {
                             <span>{saving ? "保存中..." : "保存"}</span>
                         </button>
                     </div>
-                    <textarea
-                        value={editorContent}
-                        readOnly={fileReadOnly || working}
-                        onChange={(e) => {
-                            setEditorContent(e.target.value);
+                    <StageEditor key={selectedGate + ":" + selectedFile + ":" + advanced + ":" + fileRevision}
+                        gate={!advanced && selectedFile === stepConfig.primaryFiles[0] ? selectedGate : "G1"}
+                        text={editorContent} readOnly={!selectedFile || fileReadOnly || working}
+                        change={value => {
+                            setEditorContent(value);
                             requestId.current++;
                             setDirty(true);
                         }}
-                        className="min-h-0 flex-1 resize-none bg-background p-4 font-mono text-xs leading-6 text-foreground outline-none"
-                        placeholder="选择左侧 Markdown 文件查看或编辑..."
-                    />
+                        blocked={dirty || working}
+                        choose={project.direction ? undefined : setDirection}
+                        direction={project.direction || direction}
+                        write={n => handleSelectGate("G4", n)} />
                 </main>
 
                 {/* 右侧：仅显示当前选中步骤所需操作 */}

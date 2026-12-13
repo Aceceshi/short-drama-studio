@@ -253,7 +253,7 @@ export default function DramaStudioPage() {
 
             {modalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                    <div className="w-full max-w-lg rounded-lg border border-border bg-popover p-5 text-popover-foreground shadow-lg">
+                    <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-popover p-5 text-popover-foreground shadow-lg">
                         <div className="flex items-center justify-between border-b border-border pb-3">
                             <h2 className="text-base font-semibold">新建短剧项目（L1·P0 立项分流）</h2>
                             <button
@@ -278,20 +278,22 @@ export default function DramaStudioPage() {
                                 />
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="mb-1 block text-xs font-medium text-foreground">来源模式（决定 G1A）</label>
-                                    <select
-                                        value={sourceMode}
-                                        onChange={(e) => setSourceMode(e.target.value as DramaSourceMode)}
-                                        className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
-                                    >
-                                        <option value="original">原创立项（跳过 G1A）</option>
-                                        <option value="novel">小说改编（启用 G1A）</option>
-                                        <option value="script">参考剧本（启用 G1A）</option>
-                                        <option value="video">参考视频（启用 G1A）</option>
-                                    </select>
-                                </div>
+                        <fieldset className="space-y-2">
+                            <legend className="text-xs font-medium">选择创作来源</legend>
+                            <div className="grid grid-cols-2 gap-2">
+                                {(["original", "novel", "script", "video"] as const).map(mode =>
+                                    <button key={mode} type="button" aria-pressed={sourceMode === mode}
+                                        onClick={() => setSourceMode(mode)}
+                                        className={"rounded-lg border p-3 text-left text-sm " +
+                                            (sourceMode === mode ? "border-primary bg-primary/5 text-primary" : "hover:bg-accent")}>
+                                        {SOURCE_MODE_LABELS[mode]}
+                                        <span className="block text-xs text-muted-foreground">
+                                            {{ original: "从创意或大纲开始", novel: "拆书并梳理主线", script: "导入已有剧本改编", video: "从参考视频文稿改编" }[mode]}
+                                        </span>
+                                    </button>)}
+                            </div>
+                        </fieldset>
+                        <div>
                                 <div>
                                     <label className="mb-1 block text-xs font-medium text-foreground">时长档位</label>
                                     <select
@@ -308,7 +310,7 @@ export default function DramaStudioPage() {
                             <div>
                                 <div className="mb-1 flex items-center justify-between">
                                     <label className="text-xs font-medium text-foreground">
-                                        导入剧本 / 小说原文（可选，建好后由 AI 自动提炼题材与梗概）
+                                        故事创意、小说或剧本文稿（可选，创建后可提炼梗概）
                                     </label>
                                     <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent">
                                         <Upload className="h-3 w-3" />
