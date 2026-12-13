@@ -1,4 +1,6 @@
 import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
+import { isScript, writeScript, type Change } from "./revisions.js";
+import { saveText } from "./writing.js";
 import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -133,7 +135,7 @@ export class DramaWorkspaceStore {
         const projectDir = this.getProjectDir(state.id);
         await mkdir(projectDir, { recursive: true });
         const statePath = path.join(projectDir, STATE_FILE_NAME);
-        await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+        await saveText(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
     }
 
     async createProject(input: CreateDramaProjectInput): Promise<DramaProjectState> {
@@ -293,7 +295,7 @@ export class DramaWorkspaceStore {
         };
     }
 
-    async writeProjectFile(projectId: string, relativePath: string, content: string, source: "editor" | "G1A" = "editor"): Promise<{ path: string; savedAt: string }> {
+    async writeProjectFile(projectId: string, relativePath: string, content: string, source: "editor" | "G1A" = "editor", change: Change = { source: "文件编辑" }): Promise<{ path: string; savedAt: string }> {
         const project = await this.getProject(projectId);
         if (project.upstreamReadOnly && isUpstreamReadOnlyPath(relativePath)) {
             throw new DramaGateError(
@@ -323,8 +325,9 @@ export class DramaWorkspaceStore {
             project.canonVersion = canonVersion(content) ?? project.canonVersion;
         }
         await mkdir(path.dirname(fullPath), { recursive: true });
-        await writeFile(fullPath, content, "utf8");
         const rel = path.relative(projectDir, fullPath).split(path.sep).join("/");
+        if (isScript(rel)) await writeScript(projectDir, project, content, change);
+        else await writeFile(fullPath, content, "utf8");
         if (rel.startsWith(d3TrackSubDir(project.d3Track ?? "J") + "/") || rel.startsWith("08-AI制作衔接/镜头")) {
             project.gates.G8.validationPassed = undefined;
             if (project.lastValidation?.kind === "d3") project.lastValidation = undefined;

@@ -1,6 +1,6 @@
 import { buildTimeSlots, d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { mkdir, mkdtemp, readdir, rename, rmdir, writeFile } from "node:fs/promises";
-import { batchMemory, readBook, checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
+import { digest, batchMemory, readBook, checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
 import { requireD3Spend } from "./spend.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
 import { CANON_FILE, NAME_HEADER, syncNames } from "./canon.js";
@@ -180,7 +180,7 @@ export async function autofixGateValidation(
             i = end;
         }
         const fixed = parts.join("\n");
-        return reviewDraft(store, project, gate, original, fixed);
+        return reviewDraft(store, project, gate, original, fixed, options.model?.model);
     }
 
     if (gate === "G8") {
@@ -589,7 +589,7 @@ export async function runGateStep(
                 throw new DramaGateError("SCRIPT_CHANGED", "生成期间正文已更新，请重新执行本批", 409);
             }
             await store.writeProjectFile(projectId, "04-批次审稿与伏笔.md", review.reviews);
-            await store.writeProjectFile(projectId, scriptPath, next);
+            await store.writeProjectFile(projectId, scriptPath, next, "editor", { source: "批次续写", base: digest(previous), model: options.model?.model });
             if (last < cards.length) {
                 const updated = await store.getProject(projectId);
                 updated.gates.G4.executed = false;
@@ -661,7 +661,7 @@ export async function runGateStep(
             parts.push(stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), i+1, end-i))));
             i = end;
         }
-        return reviewDraft(store, project, gate, script, parts.join("\n"));
+        return reviewDraft(store, project, gate, script, parts.join("\n"), options.model?.model);
     }
 
     if (gate === "G7") {

@@ -1,3 +1,4 @@
+import { protectLocked } from "./revisions.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -40,14 +41,16 @@ export function checkpoints(dir: string, identity: unknown, generate: (prompt: s
 export const scriptFile = "04-剧本正文/剧本正文.md";
 export function draftFile(gate: GateId) { return "修订草稿/" + gate + ".md"; }
 
-export async function reviewDraft(store: DramaWorkspaceStore, project: DramaProjectState, gate: GateId, original: string, candidate?: string) {
+export async function reviewDraft(store: DramaWorkspaceStore, project: DramaProjectState, gate: GateId, original: string, candidate?: string, model?: string) {
     const dir = store.getProjectDir(project.id);
     const draft = draftFile(gate);
     const baseline = path.join(dir, ".draft-" + gate);
     const fingerprint = (state: DramaProjectState) =>
         digest(JSON.stringify([original, state.gates[gate].updatedAt, state.totalRecycleCount, state.direction]));
     if (candidate !== undefined) {
+        candidate = await protectLocked(dir, original, candidate);
         await store.writeProjectFile(project.id, draft, candidate + "\n");
+        await saveText(baseline + ".model", model ?? "");
         await saveText(baseline, fingerprint(project));
     }
     const text = (await store.readProjectFile(project.id, draft)).content;
@@ -61,10 +64,11 @@ export async function reviewDraft(store: DramaWorkspaceStore, project: DramaProj
     }
     const accept = candidate === undefined && validation.passed;
     if (accept) {
-        const folder = path.join(dir, "04-剧本正文", ".snapshots");
-        await mkdir(folder, { recursive: true });
-        await writeFile(path.join(folder, randomUUID() + ".md"), original);
-        await saveText(path.join(dir, scriptFile), text);
+        await store.writeProjectFile(project.id, scriptFile, text, "editor", {
+            source: "采用门禁草稿", note: gate, base: digest(original),
+            model: await readFile(baseline + ".model", "utf8").catch(() => ""),
+        });
+        latest.updatedAt = new Date().toISOString();
         validation.targetPath = scriptFile;
     }
     latest.gates[gate].executed = accept || gate === "G4";

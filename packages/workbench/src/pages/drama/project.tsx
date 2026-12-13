@@ -249,6 +249,7 @@ export default function DramaProjectPage() {
     const [direction, setDirection] = useState("");
     const [approver, setApprover] = useState("");
     const requestId = useRef(0);
+    const fileBase = useRef("");
     useEffect(() => {
         if (!dirty) return;
         const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
@@ -291,6 +292,7 @@ export default function DramaProjectPage() {
                 const ticket = ++requestId.current;
                 const res = await readDramaFile(projectId, filePath);
                 if (ticket !== requestId.current) return;
+                fileBase.current = res.file.base;
                 setSelectedFile(res.file.path);
                 setEditorContent(res.file.content);
                 setFileReadOnly(res.file.readOnly);
@@ -377,7 +379,7 @@ export default function DramaProjectPage() {
         setSaving(true);
         setMessage(null);
         try {
-            await writeDramaFile(projectId, selectedFile, editorContent);
+            await writeDramaFile(projectId, selectedFile, editorContent, fileBase.current);
             setDirty(false);
             {
                 try {
@@ -385,6 +387,7 @@ export default function DramaProjectPage() {
                         readDramaFile(projectId, selectedFile),
                         getDramaProject(projectId),
                     ]);
+                    fileBase.current = saved.file.base;
                     setEditorContent((current) => current === editorContent ? saved.file.content : current);
                     setProject(refreshed.project);
                     setFiles(refreshed.files);

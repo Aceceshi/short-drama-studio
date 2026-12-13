@@ -7,7 +7,8 @@ import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
-import { checkpoints, readBook } from "./writing.js";
+import { isScript, checkBase } from "./revisions.js";
+import { digest, checkpoints, readBook } from "./writing.js";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { applyGateTransition, DramaGateError, GATE_ORDER, resetForRevalidation } from "./gates.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
@@ -206,7 +207,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 return void res.json({ ok: true, files });
             }
             const file = await store.readProjectFile(id, relPath);
-            res.json({ ok: true, file });
+            res.json({ ok: true, file: { ...file, base: digest(file.content) } });
         }),
     );
 
@@ -219,9 +220,10 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const before = await store.readProjectFile(id, relPath);
             if (before.path.split("/").some(part => part.startsWith("."))) throw new DramaGateError("PRIVATE", "内部状态只读", 403);
             const project = await store.getProject(id);
+            if (isScript(before.path) || req.body?.base !== undefined) checkBase(before.content, req.body?.base);
             const owner = [
                 ["00-", "G1"], ["01-", "G1"], ["01A-", "G1A"], ["02-", "G2"], ["03-", "G3"],
-                ["04-剧本正文/", project.activeGate === "G6" ? "G6" : "G4"],
+
                 ["05-", "G5"], ["07-", "G7"], ["08-AI制作衔接/文字分镜表.md", "G7B"],
             ].find(([prefix]) => before.path.startsWith(prefix))?.[1] as GateId | undefined;
             if (before.content !== content && owner && !before.readOnly) {
@@ -237,7 +239,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 project.lastValidation = undefined;
                 await store.saveProject(project);
             }
-            const saved = await store.writeProjectFile(id, relPath, content);
+            const saved = await store.writeProjectFile(id, relPath, content, "editor", { source: "文件编辑", base: req.body?.base });
             res.json({ ok: true, saved });
         }),
     );

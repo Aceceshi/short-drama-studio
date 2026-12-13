@@ -137,7 +137,7 @@ export interface DramaProjectFileItem {
     updatedAt: string;
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const resp = await fetch(url, {
         ...init,
         headers: {
@@ -287,17 +287,17 @@ export function transitionDramaGate(
 }
 
 export function readDramaFile(projectId: string, filePath: string) {
-    return requestJson<{ ok: true; file: { path: string; content: string; readOnly: boolean } }>(
+    return requestJson<{ ok: true; file: { path: string; content: string; base: string; readOnly: boolean } }>(
         `/api/drama/projects/${encodeURIComponent(projectId)}/files?path=${encodeURIComponent(filePath)}`,
     );
 }
 
-export function writeDramaFile(projectId: string, filePath: string, content: string) {
+export function writeDramaFile(projectId: string, filePath: string, content: string, base: string) {
     return requestJson<{ ok: true; saved: { path: string; savedAt: string } }>(
         `/api/drama/projects/${encodeURIComponent(projectId)}/files`,
         {
             method: "PUT",
-            body: JSON.stringify({ path: filePath, content }),
+            body: JSON.stringify({ path: filePath, content, base }),
         },
     );
 }
