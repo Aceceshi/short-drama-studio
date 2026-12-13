@@ -93,6 +93,7 @@ export interface DramaProjectState {
     d3Track?: DramaTrack;
     d3ShotDuration?: DramaShotDuration;
     references?: Partial<Record<DramaTrack, DramaReference[]>>;
+    d3Canvases?: Partial<Record<DramaTrack, string>>;
     d3CanvasId?: string;
     mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;

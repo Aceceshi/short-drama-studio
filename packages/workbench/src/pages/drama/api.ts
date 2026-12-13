@@ -120,6 +120,7 @@ export interface DramaProjectState {
     d3Track?: DramaTrack;
     d3ShotDuration?: 15 | 30;
     references?: Partial<Record<DramaTrack, DramaReference[]>>;
+    d3Canvases?: Partial<Record<DramaTrack, string>>;
     d3CanvasId?: string;
     mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;
@@ -318,10 +319,10 @@ export function runDramaValidator(
     );
 }
 
-export function bindD3Canvas(projectId: string, canvasId: string) {
+export function bindD3Canvas(projectId: string, canvasId: string, track: DramaTrack, previous: string | null) {
     return requestJson<{ ok: true; project: DramaProjectState }>(
         `/api/drama/projects/${encodeURIComponent(projectId)}/d3/canvas`,
-        { method: "POST", body: JSON.stringify({ canvasId }) },
+        { method: "POST", body: JSON.stringify({ canvasId, track, previous }) },
     );
 }
 

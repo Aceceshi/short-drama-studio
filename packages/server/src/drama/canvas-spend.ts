@@ -9,7 +9,8 @@ import { DramaWorkspaceStore, resolveDramaWorkspaceRoot } from "./workspace.js";
 export async function checkCanvasSpend(storage: FsStorage, target?: ModelTaskTarget) {
     if (target?.page !== "canvas") return;
     const store = new DramaWorkspaceStore(resolveDramaWorkspaceRoot());
-    const owners = (await store.listProjects()).filter((project) => project.d3CanvasId === target.projectId);
+    const owners = (await store.listProjects()).filter((project) => project.d3CanvasId === target.projectId ||
+        Object.values(project.d3Canvases ?? {}).includes(target.projectId));
     if (owners.length === 1) {
         try {
             await requireD3Spend(store, owners[0].id);

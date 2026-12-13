@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { Link } from "react-router-dom";
 import { ArrowDown, ArrowUp, Lock, Unlock, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
@@ -80,7 +81,9 @@ export function StoryboardControls({ ctx, config, prompt }: Props) {
     const toggle = (id: string) => setChecked(ids => ids.includes(id) ? ids.filter(key => key !== id) : [...ids, id]);
 
     return <>
-        <div className="mt-2 flex items-center justify-end gap-2">
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+            {typeof script.metadata?.dramaProjectId === "string" && typeof ctx.node.metadata?.dramaPackPath === "string" &&
+                <Link className="text-xs underline" to={`/drama/${encodeURIComponent(script.metadata.dramaProjectId)}?shot=${encodeURIComponent(ctx.node.metadata.dramaPackPath)}`}>查看源镜头</Link>}
             <Button size="sm" variant="ghost" onClick={() => {
                 choose(ctx.node.id);
                 setChecked(shots.filter(n => graph.selection.nodeIds.includes(n.id)).map(n => n.id));

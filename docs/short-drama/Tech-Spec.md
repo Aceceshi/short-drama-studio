@@ -62,3 +62,7 @@ Use disposable CLI roots and mock inputs. Check navigation at desktop and phone 
 ### Project asset review contract
 
 POST /api/drama/projects/:id/d3/assets accepts { track, base, assets }. Track is S or J. Base is the last read list for this track, with [] on first use. Reject stale lists with HTTP 409 and invalid rows with 400. Each row identifies a reference file, a prompt, and an optional script match (character, location, prop or variant). File identifiers are labels only and never used for filesystem access. Return the saved project. Merge explicit shot references with confirmed script matches per episode. Display inferred impact before saving. Saving changes neither active packs nor the existing canvas.
+
+### Canvas binding contract
+
+POST /api/drama/projects/:id/d3/canvas accepts { canvasId, track, previous } where previous is the bound ID or null. Bind only a saved canvas with matching project and track metadata. Keep one active ID per track and enforce spend consent on both. Resolve existing single bindings by inspecting the saved script node. Reimport after confirmation creates a separate canvas. A stale binding request must leave the old work intact. Navigate using the original pack path even after local shot moves.

@@ -3,7 +3,7 @@ import { PluginPanels } from "@workbench/components/plugins/plugin-contributions
 import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plugins";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Group, LoaderCircle, Video } from "lucide-react";
 import { saveAs } from "file-saver";
 
@@ -633,6 +633,17 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
             if (!session.signal.aborted && !(error instanceof PluginError && (error.code === "PLUGIN_INACTIVE" || error.code === "PLUGIN_NOT_FOUND"))) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error);
         });
     }, [commandOptions, session]);
+
+    const [query] = useSearchParams();
+    const focusedShot = useRef("");
+    useEffect(() => {
+        const path = query.get("shot");
+        if (!view || !path || focusedShot.current === path) return;
+        const shot = session.getSnapshot().nodes.find(n => n.metadata?.dramaPackPath === path);
+        focusedShot.current = path;
+        if (shot) focusNode(shot.id);
+        else toast.error("此镜头已移除或未关联源文件");
+    }, [query, session, view, focusNode]);
 
     const undoCanvas = useCallback(() => {
         void executeCommand(canvasUndo, undefined, commandOptions).catch((error) => toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error));

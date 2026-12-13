@@ -74,7 +74,10 @@ export function changeOrder(graph: CanvasSnapshot, script: Shot, index: number, 
         });
         connect(script.id, shot.id);
         connect(shot.id, video.id);
-        for (const asset of graph.nodes.filter(n => n.id.startsWith("drama-asset-"))) connect(asset.id, video.id);
+        const neighbor = rows[index] ?? rows[index - 1];
+        for (const edge of graph.connections) {
+            if (edge.toNodeId === neighbor?.video.id && edge.fromNodeId.startsWith("drama-asset-")) connect(edge.fromNodeId, video.id);
+        }
         rows.splice(index, 0, { shot, video });
         focus = shot.id;
     } else if (action === "delete") {

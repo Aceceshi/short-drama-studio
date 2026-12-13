@@ -7,7 +7,7 @@ import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
 import { sha256 } from "@infinite-canvas/shared/utils/sha256";
 import { d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 import {
@@ -242,6 +242,7 @@ function gateStatusText(rec: GateRecord): string {
 export default function DramaProjectPage() {
     const { projectId = "" } = useParams();
     const navigate = useNavigate();
+    const [query] = useSearchParams();
 
     const [project, setProject] = useState<DramaProjectState | null>(null);
     const [files, setFiles] = useState<DramaProjectFileItem[]>([]);
@@ -352,20 +353,23 @@ export default function DramaProjectPage() {
             setFiles(res.files);
             setDirection(res.project.direction ?? "");
             setEpisodeCount(String(res.project.episodeCount ?? 10));
-            const target = requested ?? lastStage(res.project);
+            const path = query.get("shot");
+            const source = !requested && path && path.endsWith("/视频生成提示词.md") && res.files.some(f => f.path === path);
+            const target = source ? "G8" : requested ?? lastStage(res.project);
             setSelectedGate(target);
             setRecycleTarget(target);
             setDeskOpen(!requested && target === "G4");
             rememberStage(projectId, target);
             if (res.project.d3Track) setD3Track(res.project.d3Track);
             if (res.project.d3ShotDuration === 15 || res.project.d3ShotDuration === 30) setD3ShotDuration(res.project.d3ShotDuration);
-            focusGateFile(target, res.files, res.project.d3Track ?? "J");
+            if (source) void openFile(path);
+            else focusGateFile(target, res.files, res.project.d3Track ?? "J");
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "加载项目失败" });
         } finally {
             setLoading(false);
         }
-    }, [focusGateFile, projectId]);
+    }, [focusGateFile, openFile, projectId, query]);
 
     useEffect(() => {
         void loadProject();
@@ -672,14 +676,14 @@ export default function DramaProjectPage() {
                     return numA - numB;
                 });
 
-            const loadedPacks: Array<{ packName: string; content: string; digest: string }> = [];
+            const loadedPacks: Array<{ path: string; packName: string; content: string; digest: string }> = [];
             for (const pf of packFiles) {
                 const segments = pf.path.split("/");
                 const packName = segments[segments.length - 2];
                 const res = await readDramaFile(project.id, pf.path);
                 const content = res.file.content.trim();
                 if (!content) throw new Error(`${packName} 提示词为空，请重新校验。`);
-                loadedPacks.push({ packName, content, digest: await sha256(new TextEncoder().encode(content).buffer) });
+                loadedPacks.push({ path: pf.path, packName, content, digest: await sha256(new TextEncoder().encode(content).buffer) });
             }
             if (!loadedPacks.length) {
                 throw new Error("当前轨道没有完整可读的镜头包，请先运行 G8 并校验。");
@@ -718,15 +722,20 @@ export default function DramaProjectPage() {
                 return;
             }
 
-            const canvasTitle = `【短剧】${project.name} · D3-4`;
-            const existing = useCanvasStore.getState().projects.find((item) =>
-                project.d3CanvasId ? item.id === project.d3CanvasId : item.title === canvasTitle,
-            );
-            if (project.d3CanvasId && !existing) throw new Error("关联画布未加载或已删除，请恢复后重试");
+            const canvasTitle = `【短剧】${project.name} · D3-4 · ${d3Track}`;
+            const canvases = useCanvasStore.getState().projects;
+            const legacy = canvases.find(item => item.id === project.d3CanvasId);
+            const oldTrack = legacy?.nodes.find(n => n.metadata?.dramaRole === "episode-script")?.metadata?.dramaTrack;
+            if (project.d3CanvasId && !oldTrack) throw new Error("请先恢复原画布并核对轨道");
+            const bound = project.d3Canvases?.[d3Track] ?? (oldTrack === d3Track ? legacy?.id : undefined);
+            const existing = canvases.find(item => item.id === bound);
+            if (bound && !existing) throw new Error("关联画布未加载或已删除，请恢复后重试");
+            const selected = loadedPacks.findIndex(pack => pack.path === selectedFile);
+            const visit = (id: string) => navigate(`/canvas/${id}` + (selected < 0 ? "" : "?shot=" + encodeURIComponent(selectedFile)));
             const source = await sha256(new TextEncoder().encode(JSON.stringify([
                 d3Track, fullScript, assets.rows, loadedPacks.map(pack => [pack.packName, pack.digest]),
             ])).buffer);
-            if (existing?.nodes.some(n => n.metadata?.dramaManaged) &&
+            if (existing &&
                 (replace?.id !== existing.id || replace.source !== source)) {
                 const unchanged = existing.nodes.every(n => {
                     const meta = n.metadata;
@@ -743,7 +752,7 @@ export default function DramaProjectPage() {
                     setConflict({ id: existing.id, source });
                     return;
                 }
-                navigate(`/canvas/${existing.id}`);
+                visit(existing.id);
                 return;
             }
             const existingById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
@@ -809,9 +818,9 @@ export default function DramaProjectPage() {
                 const promptNodeId = `drama-d3-prompt-${index + 1}`;
                 const videoNodeId = `drama-d3-video-${index + 1}`;
                 const prevScript = existingById.get(scriptNodeId);
-                const prevVideo = existingById.get(videoNodeId);
                 const previous = existingById.get(promptNodeId)?.metadata;
-                const keepPrompt = !replace && previous?.dramaTrack === d3Track && previous.dramaSourceDigest === pack.digest;
+                const prevVideo = previous?.dramaSourceDigest === pack.digest && previous.content === pack.content
+                    ? existingById.get(videoNodeId) : undefined;
 
                 // Column 2: Episode Script Source Node (one per episode, linked only to its storyboard prompts)
                 if (!createdScriptEpisodes.has(epNum)) {
@@ -831,6 +840,7 @@ export default function DramaProjectPage() {
                             status: "success",
                             content: epScriptContent,
                             dramaRole: "episode-script",
+                            dramaProjectId: project.id,
                             dramaShotDuration: duration,
                             dramaImportDigest: source,
                             dramaEpisode: epNum,
@@ -849,9 +859,10 @@ export default function DramaProjectPage() {
                     height: ROW_H,
                     metadata: {
                         status: "success",
-                        content: keepPrompt ? previous.content : pack.content,
+                        content: pack.content,
                         dramaSourceDigest: pack.digest,
                         dramaRole: "storyboard-prompt",
+                        dramaPackPath: pack.path,
                         dramaEpisode: epNum,
                         dramaTrack: d3Track,
                     },
@@ -895,14 +906,6 @@ export default function DramaProjectPage() {
                 });
             });
 
-            if (existing) {
-                setProject((await bindD3Canvas(project.id, existing.id)).project);
-                useCanvasStore.getState().updateProject(existing.id, { nodes, connections });
-                await useCanvasStore.getState().flush(existing.id);
-                navigate(`/canvas/${existing.id}`);
-                return;
-            }
-
             const newCanvasId = useCanvasStore.getState().importProject({
                 title: canvasTitle,
                 nodes,
@@ -910,14 +913,14 @@ export default function DramaProjectPage() {
             });
 
             await useCanvasStore.getState().flush(newCanvasId);
-            setProject((await bindD3Canvas(project.id, newCanvasId)).project);
-            navigate(`/canvas/${newCanvasId}`);
+            setProject((await bindD3Canvas(project.id, newCanvasId, d3Track, bound ?? null)).project);
+            visit(newCanvasId);
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "自动创建画布项目失败" });
         } finally {
             setOpeningCanvas(false);
         }
-    }, [d3Track, files, navigate, openingCanvas, project]);
+    }, [d3Track, files, navigate, openingCanvas, project, selectedFile]);
 
     const handleNextStep = async () => {
         if (blocked()) return;
@@ -986,14 +989,14 @@ export default function DramaProjectPage() {
                     setMessage({ type: "ok", text: "已保存参考资产，现有画布与镜头包未改动。" });
                 }} />}
             <CanvasDialog title="请确认分镜导入方式" open={!!conflict} onClose={() => setConflict(null)}>
-                <p className="text-sm">关联画布中有本地分镜改动，无法确认原始轨道和源文件与当前一致。重新导入会重建画布，覆盖分镜内容、顺序、锁定状态和历史版本。</p>
+                <p className="text-sm">镜头包、正文或参考资产发生变化。新建画布会切换本轨道的关联。旧画布保留在画布历史中，原有局部改写、排序和锁定不会迁移。</p>
                 <div className="mt-4 flex justify-end gap-3 text-sm">
                     <button onClick={() => setConflict(null)}>取消</button>
                     <button onClick={() => conflict && navigate(`/canvas/${conflict.id}`)}>打开原画布</button>
                     <button className="text-destructive" onClick={() => {
                         setConflict(null);
                         void handleOpenD3Canvas(conflict);
-                    }}>覆盖并导入轨道 {d3Track}</button>
+                    }}>新建画布并关联轨道 {d3Track}</button>
                 </div>
             </CanvasDialog>
             {(runningGateStep || autofixing || extracting) && <GenerationControl id={projectId} />}
@@ -1333,16 +1336,19 @@ export default function DramaProjectPage() {
                                     <div className="flex items-center gap-2">
                                         <span className="text-muted-foreground">制作轨道</span>
                                         <select
+                                            disabled={dirty || working}
                                             value={d3Track}
                                             onChange={(e) => {
                                                 const nextTrack = e.target.value as "J" | "S";
+                                                setBusyGate(true);
                                                 void updateD3Track(project.id, nextTrack)
                                                     .then((res) => {
                                                         setD3Track(nextTrack);
                                                         setProject(res.project);
                                                         focusGateFile("G8", files, nextTrack);
                                                     })
-                                                    .catch((error) => setMessage({ type: "err", text: error.message }));
+                                                    .catch((error) => setMessage({ type: "err", text: error.message }))
+                                                    .finally(() => setBusyGate(false));
                                             }}
                                             className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
                                         >

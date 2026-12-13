@@ -431,13 +431,27 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             if (!canvas || canvas.id !== canvasId) {
                 throw new DramaGateError("CANVAS_NOT_FOUND", "画布尚未保存", 404);
             }
-            if (project.d3CanvasId === canvasId) return void res.json({ ok: true, project });
-            if (project.d3CanvasId || canvas.title !== `【短剧】${project.name} · D3-4` ||
-                !canvas.nodes.some((node) => node.id.startsWith("drama-d3-")) ||
-                (await store.listProjects()).some((item) => item.d3CanvasId === canvasId)) {
-                throw new DramaGateError("CANVAS_CONFLICT", "画布与短剧项目不匹配或已被关联", 409);
+            const track: DramaTrack = req.body.track;
+            if ((track !== "S" && track !== "J") || track !== (project.d3Track ?? "J")) {
+                throw new DramaGateError("TRACK_CHANGED", "请刷新后重新核对制作轨道", 409);
             }
-            project.d3CanvasId = canvasId;
+            project.d3Canvases ??= {};
+            if (project.d3CanvasId) {
+                const old = (await options?.storage?.read<CanvasDocument>("projects", project.d3CanvasId))?.value;
+                const original = old?.nodes.find(n => n.metadata?.dramaRole === "episode-script")?.metadata?.dramaTrack;
+                if (original !== "J" && original !== "S") throw new DramaGateError("CANVAS_CONFLICT", "请先恢复原轨道画布", 409);
+                project.d3Canvases[original] = project.d3CanvasId;
+                delete project.d3CanvasId;
+            }
+            if ((project.d3Canvases[track] ?? null) !== req.body.previous ||
+                canvas.title !== `【短剧】${project.name} · D3-4 · ${track}` ||
+                !canvas.nodes.some(n => n.metadata?.dramaRole === "episode-script" &&
+                    n.metadata.dramaTrack === track && n.metadata.dramaProjectId === project.id) ||
+                (await store.listProjects()).some(item => item.d3CanvasId === canvasId ||
+                    Object.values(item.d3Canvases ?? {}).includes(canvasId))) {
+                throw new DramaGateError("CANVAS_CONFLICT", "画布与短剧项目不匹配或关联已变化，请刷新", 409);
+            }
+            project.d3Canvases[track] = canvasId;
             await store.saveProject(project);
             res.json({ ok: true, project });
         }),
