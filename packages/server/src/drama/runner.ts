@@ -1,5 +1,6 @@
 import { buildTimeSlots, d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { mkdir, mkdtemp, readdir, rename, rmdir, writeFile } from "node:fs/promises";
+import { modelRequest } from "./drama-tasks.js";
 import { digest, batchMemory, readBook, checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
 import { requireD3Spend } from "./spend.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
@@ -59,19 +60,20 @@ export async function callHostTextModel(storage: FsStorage, sel: ModelSelection 
         throw new DramaGateError("SCRIPT_NOT_FOUND", `找不到可用的文本模型调用脚本: ${sel.scriptId}`, 400);
     }
 
-    const controller = new AbortController();
-    const result = await executeModel(
-        storage,
-        {
-            action: "text",
-            call: { groupId: sel.groupId, model: sel.model, scriptId: sel.scriptId, script: resolvedScript.source, systemPrompt: "", reasoningEffort: "auto" },
-            prompt,
-            messages: [{ role: "user", content: prompt }],
-        },
-        controller.signal,
-        () => {},
-    );
-    return typeof result === "string" ? result.trim() : JSON.stringify(result);
+    return modelRequest(prompt, async signal => {
+        const result = await executeModel(
+            storage,
+            {
+                action: "text",
+                call: { groupId: sel.groupId, model: sel.model, scriptId: sel.scriptId, script: resolvedScript.source, systemPrompt: "", reasoningEffort: "auto" },
+                prompt,
+                messages: [{ role: "user", content: prompt }],
+            },
+            signal,
+            () => {},
+        );
+        return typeof result === "string" ? result.trim() : JSON.stringify(result);
+    });
 }
 
 async function readIfExists(store: DramaWorkspaceStore, projectId: string, relPath: string): Promise<string> {

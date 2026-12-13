@@ -1,3 +1,4 @@
+import { scriptIndex } from "@infinite-canvas/shared/drama-script";
 import { DramaGateError } from "./gates.js";
 import type { ValidationRunSummary } from "./types.js";
 
@@ -137,8 +138,7 @@ function ledgerRows(canon: string) {
 
 /** Merge continuity issues into the batch report without discarding the Python checks. */
 export function checkCanonContinuity(canon: string, script: string, validation: ValidationRunSummary): ValidationRunSummary {
-    const episodes = [...script.matchAll(/^[ \t]*#{0,3}[ \t]*第\s*(\d+)\s*集/gm)];
-    const end = episodes.reduce((max, match) => Math.max(max, Number(match[1])), 0);
+    const end = scriptIndex(script).at(-1)?.no ?? 0;
     const issues: Array<{ rule: string; target: string; detail: string }> = [];
     const ids = new Set<string>();
     let rows: string[][] = [];

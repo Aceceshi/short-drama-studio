@@ -7,6 +7,8 @@ import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+import { desk } from "./desk.js";
+import { exclusive, control } from "./drama-tasks.js";
 import { isScript, checkBase } from "./revisions.js";
 import { digest, checkpoints, readBook } from "./writing.js";
 import type { FsStorage } from "../storage/fs-storage.js";
@@ -19,7 +21,10 @@ import type { AvailableTextModel, DramaMediaAsset, DramaMediaKind, DramaTrack, G
 
 function handleRoute(fn: (req: Request, res: Response) => Promise<void>) {
     return (req: Request, res: Response, next: NextFunction) => {
-        void fn(req, res).catch((error: unknown) => {
+        const id = String(req.params.id || "").toLowerCase();
+        const run = () => fn(req, res);
+        const write = id && req.method !== "GET" && !req.path.endsWith("/task");
+        void (write ? exclusive(id, run) : run()).catch((error: unknown) => {
             if (error instanceof DramaGateError) {
                 return void res.status(error.status).json({
                     ok: false,
@@ -52,6 +57,16 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
     const store = new DramaWorkspaceStore(
         options?.workspaceRoot ?? resolveDramaWorkspaceRoot(options?.fallbackDataDir),
     );
+
+    app.post("/api/drama/projects/:id/task", handleRoute(async (req, res) => {
+        res.json({ task: control(String(req.params.id).toLowerCase(), req.body?.action) });
+    }));
+    app.post("/api/drama/projects/:id/desk", handleRoute(async (req, res) => {
+        res.json(await desk(store, String(req.params.id), req.body, prompt => {
+            if (!options?.storage) throw new DramaGateError("MODEL_REQUIRED", "文本模型不可用", 400);
+            return callHostTextModel(options.storage, req.body.model, prompt);
+        }));
+    }));
 
     app.get(
         "/api/drama/text-models",

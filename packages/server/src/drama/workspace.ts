@@ -135,7 +135,7 @@ export class DramaWorkspaceStore {
         const projectDir = this.getProjectDir(state.id);
         await mkdir(projectDir, { recursive: true });
         const statePath = path.join(projectDir, STATE_FILE_NAME);
-        await saveText(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+        await saveText(statePath, `${JSON.stringify(state, null, 2)}\n`);
     }
 
     async createProject(input: CreateDramaProjectInput): Promise<DramaProjectState> {
