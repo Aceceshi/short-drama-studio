@@ -9,7 +9,7 @@ description: 尚未实施的开发事项
 
 - 自动发布 CLI 到 npm：`@basketikun/infinite-canvas` 尚未发布，网页版「Agent配置」中的 `npx` 命令在发布后才可用。
 - Windows 桌面发行包待验：启动、CLI 与桌面版交接同一作品、关闭释放目录锁，以及 `--skip-plugins` 恢复。
-- 核实 Docker 部署的静态资源路径，从实际入口验证页面和资源可加载。
+- Windows 本地构建 Docker 镜像时入口脚本会因 CRLF 行尾失效：`docker-entrypoint.sh` 在仓库里存为 LF，但 Windows 默认 `core.autocrlf=true` 检出为 CRLF，`COPY` 进镜像后容器启动即退出（`not found`）。官方镜像由 `ubuntu-latest` 构建，不受影响。修复方式是给 shell 脚本加 `.gitattributes` 固定 `eol=lf`。
 
 ## 代码整理
 

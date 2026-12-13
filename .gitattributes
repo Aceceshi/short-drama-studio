@@ -1,0 +1,2 @@
+# 容器里执行的脚本必须保持 LF，否则 Linux 镜像会因 CRLF 报 "not found"。
+*.sh text eol=lf
