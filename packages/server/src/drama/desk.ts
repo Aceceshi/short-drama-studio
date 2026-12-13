@@ -49,6 +49,13 @@ function sourceFor(source: string, card: string, notes: string) {
     return notes ? "未能唯一映射，以下为完整分章记录\n" + notes : source;
 }
 
+function continuityBlocks(canon: string, text: string) {
+    const report = checkCanonContinuity(canon, text, { report: {} } as ValidationRunSummary).report as {
+        blocks?: unknown[];
+    };
+    return report.blocks ?? [];
+}
+
 export async function desk(
     store: DramaWorkspaceStore,
     id: string,
@@ -73,6 +80,7 @@ export async function desk(
     if (action === "save") {
         requireValid(typeof input.text === "string", "正文无效");
         const source = ["采用候选", "历史恢复", "自动保存", "手动保存"].includes(input.source) ? input.source : "编辑";
+        const canon = await read(CANON_FILE);
         if (text !== input.text)
             await store.writeProjectFile(id, scriptFile, input.text, "editor", {
                 base: input.base,
@@ -82,6 +90,7 @@ export async function desk(
             });
         return {
             base: digest(input.text),
+            ledger: continuityBlocks(canon, input.text),
             savedAt: (await stat(await scriptPath(dir))).mtime.toISOString(),
             ...(await metadata(dir)),
             project: await store.getProject(id),
@@ -107,9 +116,6 @@ export async function desk(
         ["03-故事卡/分集故事卡.md", CANON_FILE, "04-批次审稿与伏笔.md", "05-审稿与会诊记录.md"].map(read),
     );
     if (action === "load") {
-        const ledger = checkCanonContinuity(canon, text, { report: {} } as ValidationRunSummary).report as {
-            blocks?: unknown[];
-        };
         return {
             text,
             base: digest(text),
@@ -117,7 +123,7 @@ export async function desk(
             cards,
             memory,
             review,
-            ledger: ledger.blocks ?? [],
+            ledger: continuityBlocks(canon, text),
             project,
             ...meta,
         };
