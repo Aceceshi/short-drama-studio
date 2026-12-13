@@ -7,6 +7,22 @@ export type ChannelSponsor = {
     logo: string;
 };
 
+export type ChannelPreset = {
+    id: string;
+    name: string;
+    description: string;
+    baseUrl: string;
+    website: string;
+    listFormat: "openai" | "gemini";
+    mark: string;
+};
+
+/** 官方渠道预设只提供公开服务地址。模型列表始终由用户自己的 Key 拉取。 */
+export const channelPresets: ChannelPreset[] = [
+    { id: "openai", name: "OpenAI", description: "OpenAI API", baseUrl: "https://api.openai.com/v1", website: "https://platform.openai.com/docs/api-reference/models", listFormat: "openai", mark: "O" },
+    { id: "gemini", name: "Google Gemini", description: "Gemini API", baseUrl: "https://generativelanguage.googleapis.com", website: "https://ai.google.dev/gemini-api/docs/models", listFormat: "gemini", mark: "G" },
+];
+
 export const channelSponsors: ChannelSponsor[] = [
     { id: "kunrouai", name: "坤肉AI", description: "AI 视觉创作与 API 开放平台", baseUrl: "https://api.kunrouai.com", website: "https://kunrouai.com/?utm_source=infinite-canvas", logo: "/sponsors/kunrouai.svg" },
     { id: "apimart", name: "APIMart", description: "低价图片、视频生成 API", baseUrl: "https://api.apimart.ai", website: "https://go.apimart.ai/gh-infinite-canvas", logo: "/sponsors/apimart.png" },

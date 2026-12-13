@@ -24,7 +24,7 @@ import { ChannelSegments } from "./channel-segments";
 import { SettingsPasswordInput } from "./settings-network-controls";
 import styles from "./app-config-modal.module.css";
 
-export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, sponsors }: { channel: ModelChannel; groupId?: string; onChange: (channel: ModelChannel) => void; newChannel?: boolean; sponsors?: ReactNode }) {
+export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, sponsors, initialListFormat }: { channel: ModelChannel; groupId?: string; onChange: (channel: ModelChannel) => void; newChannel?: boolean; sponsors?: ReactNode; initialListFormat?: ModelListFormat }) {
     usePluginStore((state) => state.revision);
     const savedScripts = useCallScriptStore((state) => state.scripts);
     const removedBuiltinIds = useCallScriptStore((state) => state.removedBuiltinIds);
@@ -50,6 +50,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
         setLoading(false);
         return () => request.current?.abort();
     }, [channel.baseUrl]);
+
+    useEffect(() => {
+        if (newChannel && initialListFormat) setListFormat(initialListFormat);
+    }, [initialListFormat, newChannel]);
 
     const fetchButton = useRef<HTMLButtonElement>(null);
     const autoFetch = useConfigStore((state) => state.autoFetchGroupId === groupId);

@@ -3,8 +3,9 @@ import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { ExternalLink, Plus, Trash2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { toast } from "sonner";
-import type { ModelChannel } from "@infinite-canvas/shared/channels";
-import { channelSponsors, type ChannelSponsor } from "@workbench/constant/channel-sponsors";
+import { useState } from "react";
+import type { ModelChannel, ModelListFormat } from "@infinite-canvas/shared/channels";
+import { channelPresets, channelSponsors, type ChannelPreset, type ChannelSponsor } from "@workbench/constant/channel-sponsors";
 import { createModelChannel, createModelGroup, normalizeChannelModels, updateChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { ChannelEditorPanel } from "./channel-editor-panel";
@@ -20,6 +21,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
     const groupId = selectedChannel?.groups.find((group) => group.id === requestedSelection.groupId)?.id ?? selectedChannel?.groups[0]?.id;
     // 只有当前渠道真正有了模型才切到分组与模型列表；名称、地址、密钥的变化都留在赞助商视图。
     const newChannel = Boolean(selectedChannel && !selectedChannel.groups.some((group) => group.models.length));
+    const [newChannelListFormat, setNewChannelListFormat] = useState<ModelListFormat>("openai");
     const saveChannels = (next: ModelChannel[]) => {
         if (signal.aborted) return;
         void updateChannels(next).catch(() => {
@@ -40,6 +42,13 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         const current = useConfigStore.getState().config.channels.find((channel) => channel.id === selectedChannel.id) ?? selectedChannel;
         updateChannel({ ...current, name: sponsor.name, baseUrl: sponsor.baseUrl });
         toast.success(`当前已切换到「${sponsor.name}」赞助商渠道`, { ...workbenchMessageOptions.success, id: "channel-sponsor" });
+    };
+    const applyPreset = (preset: ChannelPreset) => {
+        if (!selectedChannel) return;
+        const current = useConfigStore.getState().config.channels.find((channel) => channel.id === selectedChannel.id) ?? selectedChannel;
+        setNewChannelListFormat(preset.listFormat);
+        updateChannel({ ...current, name: preset.name, baseUrl: preset.baseUrl });
+        toast.success(`当前已切换到 ${preset.name} 官方渠道`, { ...workbenchMessageOptions.success, id: "channel-preset" });
     };
     const addGroup = (channel: ModelChannel) => {
         const group = createModelGroup({ name: `分组 ${channel.groups.length + 1}` });
@@ -114,8 +123,8 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                         </div>
                     </div> : null}
                     <div className="min-h-0 min-w-0 flex-1">
-                        {selectedChannel ? <ChannelEditorPanel key={`${selectedChannel.id}:${groupId ?? ""}`} channel={selectedChannel} groupId={groupId} onChange={updateChannel} newChannel={newChannel}
-                            sponsors={newChannel ? <ChannelSponsorPicker onPick={applySponsor} /> : undefined} /> : <div className="flex h-full flex-col">
+                        {selectedChannel ? <ChannelEditorPanel key={`${selectedChannel.id}:${groupId ?? ""}`} channel={selectedChannel} groupId={groupId} onChange={updateChannel} newChannel={newChannel} initialListFormat={newChannelListFormat}
+                            sponsors={newChannel ? <ChannelSponsorPicker onPick={applySponsor} onPickPreset={applyPreset} /> : undefined} /> : <div className="flex h-full flex-col">
                             <h2 className="m-0 flex h-14 shrink-0 items-center border-b border-(--channel-line) px-4 text-sm font-semibold">模型</h2>
                             <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">选择渠道和分组，管理模型及调用方式。</div>
                         </div>}
@@ -126,13 +135,20 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
     </div>;
 }
 
-function ChannelSponsorPicker({ onPick }: { onPick: (sponsor: ChannelSponsor) => void }) {
+function ChannelSponsorPicker({ onPick, onPickPreset }: { onPick: (sponsor: ChannelSponsor) => void; onPickPreset: (preset: ChannelPreset) => void }) {
     return <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex min-w-0 shrink-0 items-center justify-between gap-4">
-            <h2 className="m-0 shrink-0 text-sm font-semibold">赞助商渠道</h2>
-            <p className="m-0 min-w-0 truncate text-right text-xs text-(--channel-secondary)">选择后自动填写渠道名称和服务地址；也可在上方手动填写地址，填写 API Key 后拉取模型列表。</p>
+            <h2 className="m-0 shrink-0 text-sm font-semibold">渠道预设</h2>
+            <p className="m-0 min-w-0 truncate text-right text-xs text-(--channel-secondary)">官方预设会带入服务地址和列表格式。示例渠道保留在下方，仍需在上方填写 API Key 并获取模型列表。</p>
         </div>
         <div className="thin-scrollbar mt-4 grid min-h-0 flex-1 content-start gap-3 overflow-y-auto overscroll-contain pr-1 sm:grid-cols-2">
+            {channelPresets.map((preset) => <div key={preset.id} className="flex min-w-0 items-center rounded-xl border border-(--channel-line) transition-colors hover:bg-(--settings-hover)">
+                <button type="button" onClick={() => onPickPreset(preset)} className="flex min-w-0 flex-1 items-center gap-3 p-3 text-left">
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-semibold">{preset.mark}</span>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{preset.name}</span><span className="mt-0.5 block truncate text-xs text-(--channel-secondary)">{sponsorHost(preset.baseUrl)} · {preset.description}</span></span>
+                </button>
+                <div className="mr-3 flex shrink-0 items-center gap-2"><Button type="button" variant="outline" size="xs" aria-label={`打开 ${preset.name} 文档`} title={`打开 ${preset.name} 文档`} onClick={() => window.open(preset.website, "_blank", "noopener,noreferrer")}><ExternalLink aria-hidden className="size-3" />文档</Button><Button type="button" size="xs" onClick={() => onPickPreset(preset)}>使用</Button></div>
+            </div>)}
             {channelSponsors.map((sponsor) => {
                 return <div key={sponsor.id} className="flex min-w-0 items-center rounded-xl border border-(--channel-line) transition-colors hover:bg-(--settings-hover)">
                     <button type="button" onClick={() => onPick(sponsor)} className="flex min-w-0 flex-1 items-center gap-3 p-3 text-left">
