@@ -46,19 +46,43 @@ export function useScript(id: string) {
     const prefix = "script-recovery/" + id + "/";
     const key = useRef(prefix + crypto.randomUUID());
     const busy = useRef(false);
+    const edits = useRef(0);
+    const [reloading, setReloading] = useState(false);
+    const writes = useRef(Promise.resolve());
+    function cache(draft?: Recovery) {
+        const name = key.current;
+        const task = writes.current.then(async () => {
+            if (draft) await localforage.setItem(name, draft);
+            else await localforage.removeItem(name);
+        });
+        writes.current = task.catch(() => setError("本机草稿更新失败，请先复制正文"));
+        return task;
+    }
     const dirty = !!data && text !== data.text;
     function update(info: Desk) {
         setData(info);
         baseline.current = info;
     }
     async function load() {
+        if (busy.current) return;
+        busy.current = true;
+        setReloading(true);
         setError("");
+        const revision = edits.current;
         try {
+            const previous = baseline.current;
+            if (previous && current.current !== previous.text)
+                await cache({ text: current.current, base: previous.base });
             const info = await post<Desk>(id, { action: "load" });
             const found: Record<string, Recovery> = {};
             await localforage.iterate<Recovery, void>((value, name) => {
                 if (name.startsWith(prefix) && value.text !== info.text) found[name] = value;
             });
+            if (revision !== edits.current) {
+                setError("重载期间正文已编辑，请重新载入");
+                return;
+            }
+            if (found[key.current]) key.current = prefix + crypto.randomUUID();
             setDrafts(found);
             current.current = info.text;
             setText(info.text);
@@ -66,37 +90,43 @@ export function useScript(id: string) {
             setAttempt(0);
         } catch (e) {
             setError(message(e));
+        } finally {
+            busy.current = false;
+            setReloading(false);
         }
     }
     useEffect(() => {
         void load();
     }, [id]);
     function edit(value: string) {
+        edits.current++;
         current.current = value;
         setText(value);
         setAttempt(0);
         setError("");
-        void localforage
-            .setItem(key.current, { text: value, base: baseline.current?.base })
-            .catch(() => setError("本机草稿写入失败，请立即保存"));
+        const info = baseline.current;
+        if (info) void cache(value === info.text && !busy.current ? undefined : { text: value, base: info.base });
     }
     async function save(value = current.current, change: Edit = { source: "手动保存" }) {
         const info = baseline.current;
         if (!info || busy.current) return false;
         busy.current = true;
+        const revision = edits.current;
         setSaving(true);
         setError("");
         try {
             scriptIndex(value);
-            const result = await post<Partial<Desk>>(id, { action: "save", text: value, base: info.base, ...change });
+            const result = await post<Partial<Desk> & Pick<Desk, "base">>(id, { action: "save", text: value, base: info.base, ...change });
             update({ ...info, ...result, text: value });
-            if (current.current === info.text || current.current === value) {
+            if (revision === edits.current || current.current === value) {
                 current.current = value;
                 setText(value);
-                void localforage.removeItem(key.current);
+                void cache();
+            } else {
+                void cache({ text: current.current, base: result.base });
             }
             setAttempt(0);
-            return true;
+            return result.base;
         } catch (e) {
             setError(message(e));
             setAttempt((n) => n + 1);
@@ -107,13 +137,13 @@ export function useScript(id: string) {
         }
     }
     useEffect(() => {
-        if (!dirty || saving || attempt > 2 || error.includes("已变动")) return;
+        if (!dirty || saving || reloading || attempt > 2 || error.includes("已变动")) return;
         const timer = setTimeout(
             () => void save(current.current, { source: "自动保存" }),
             attempt ? 2000 * attempt : 1200,
         );
         return () => clearTimeout(timer);
-    }, [dirty, text, saving, attempt, error]);
+    }, [dirty, text, saving, reloading, attempt, error]);
     useEffect(() => {
         if (!dirty && !saving) return;
         function warn(e: BeforeUnloadEvent) {
@@ -138,5 +168,5 @@ export function useScript(id: string) {
         await localforage.removeItem(name);
         setDrafts((old) => Object.fromEntries(Object.entries(old).filter(([k]) => k !== name)));
     }
-    return { data, update, load, text, edit, error, setError, saving, dirty, save, drafts, discard };
+    return { data, update, load, text, edit, error, setError, reloading, saving, dirty, save, drafts, discard };
 }
