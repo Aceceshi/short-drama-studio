@@ -1,3 +1,5 @@
+import { ScriptDesk } from "./script-desk";
+import { GenerationControl } from "./generation-control";
 import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
 import { sha256 } from "@infinite-canvas/shared/utils/sha256";
 import { d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
@@ -240,6 +242,7 @@ export default function DramaProjectPage() {
 
     const [project, setProject] = useState<DramaProjectState | null>(null);
     const [files, setFiles] = useState<DramaProjectFileItem[]>([]);
+    const [deskOpen, setDeskOpen] = useState(false);
     const [selectedGate, setSelectedGate] = useState<GateId>("G1");
     const [episodeCount, setEpisodeCount] = useState("10");
     const [selectedFile, setSelectedFile] = useState<string>("");
@@ -932,6 +935,11 @@ export default function DramaProjectPage() {
         [project?.lastValidation?.report],
     );
 
+    if (deskOpen && project) {
+        return <ScriptDesk key={projectId} id={projectId} models={textModels} model={selectedModel} select={setSelectedModelKey}
+            close={() => { setDeskOpen(false); void loadProject(); }} />;
+    }
+
     if (loading && !project) {
         return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">正在载入工作台...</div>;
     }
@@ -964,6 +972,7 @@ export default function DramaProjectPage() {
                     }}>覆盖并导入轨道 {d3Track}</button>
                 </div>
             </CanvasDialog>
+            {(runningGateStep || autofixing || extracting) && <GenerationControl id={projectId} />}
             {/* 顶部项目头与门禁进度条 */}
             <div className="flex flex-col gap-3 border-b border-border bg-card/60 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -976,6 +985,8 @@ export default function DramaProjectPage() {
                             <ArrowLeft className="h-3.5 w-3.5" />
                             <span>大厅</span>
                         </button>
+                        <button className="rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50"
+                            disabled={working || dirty} onClick={() => setDeskOpen(true)}>编剧工作台</button>
                         <button
                             type="button"
                             onClick={() => !blocked() && navigate("/create")}

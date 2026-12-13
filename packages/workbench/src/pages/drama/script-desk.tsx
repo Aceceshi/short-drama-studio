@@ -1,0 +1,837 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { inspectScript, replaceEpisode, scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
+import type { AvailableTextModel } from "./api";
+import { useScript, message, post, type Desk, type Version } from "./use-script";
+import { useRewrites, type Candidate, type Work } from "./use-rewrites";
+import { Diff, IssuePanel, Statistics, btn, field, primary, percent } from "./script-report";
+
+const commands = [
+    "润色",
+    "改写台词",
+    "扩写",
+    "缩写",
+    "去 AI 腔",
+    "加强情绪",
+    "增加冲突",
+    "改成可拍摄动作",
+    "优化钩子",
+    "自定义",
+];
+const states = ["未创作", "生成中", "草稿", "待审核", "已完成", "已锁定", "存在问题", "生成失败"];
+const tabs = ["体检", "审稿", "数据", "历史"] as const;
+type Props = {
+    id: string;
+    close: () => void;
+    models: AvailableTextModel[];
+    model?: AvailableTextModel;
+    select: (key: string) => void;
+};
+function offset(text: string, index: number) {
+    return text.split("\r\n").length === 1
+        ? index
+        : text.slice(0, index).length + text.replace(/\r\n/g, "\n").slice(0, index).split("\n").length - 1;
+}
+function batchNumber(total: number, no: number) {
+    let first = 1,
+        batch = 1;
+    while (total >= 3) {
+        const size = total <= 5 ? total : Math.min(5, total - 3);
+        if (first + size > no || size === total) return batch + "（" + first + "–" + (first + size - 1) + " 集）";
+        total -= size;
+        first += size;
+        batch++;
+    }
+    return "尚未分批";
+}
+
+export function ScriptDesk({ id, close, models, model, select }: Props) {
+    const doc = useScript(id),
+        { data, text, dirty, saving, setError } = doc;
+    const jobs = useRewrites(data, model, setError);
+    const [no, setNo] = useState(1),
+        [full, setFull] = useState(false),
+        [story, setStory] = useState(false);
+    const [left, setLeft] = useState(true),
+        [right, setRight] = useState(true);
+    const [query, setQuery] = useState(""),
+        [filter, setFilter] = useState("");
+    const [tab, setTab] = useState<(typeof tabs)[number]>("体检");
+    const [command, setCommand] = useState(commands[0]),
+        [instruction, setInstruction] = useState("");
+    const [view, setView] = useState<"编辑" | "候选" | "版本">("编辑");
+    const [history, setHistory] = useState<{ before: string; after: string; version: Version }>();
+    const [notice, setNotice] = useState(""),
+        [loading, setLoading] = useState(false);
+    const [range, setRange] = useState<[number, number]>();
+    const editor = useRef<HTMLTextAreaElement>(null);
+    const [revision, setRevision] = useState(0);
+    const { report, cards, problem } = useMemo(() => {
+        try {
+            return {
+                report: inspectScript(text, data?.project.tier ?? "", data?.project.genre ?? ""),
+                cards: scriptIndex(data?.cards ?? ""),
+                problem: "",
+            };
+        } catch (e) {
+            return { report: [], cards: [], problem: message(e) };
+        }
+    }, [text, data, revision]);
+    const issues = useMemo(
+        () => report.flatMap((e) => e.issues.map((i) => ({ ...i, ignored: !!data?.ignored.includes(i.id) }))),
+        [report, data],
+    );
+    const ep = report.find((e) => e.no === no),
+        card = cards.find((e) => e.no === no);
+    const busy = saving || loading || jobs.running;
+    const blocked = dirty || busy || !!problem;
+    const locked = !!data?.locked.includes(no);
+    const candidate = jobs.candidates.find((c) => c.no === no);
+    const focus = useRef<{ start: number; end: number } | undefined>(undefined);
+    useEffect(() => {
+        const area = editor.current,
+            target = focus.current;
+        if (!area || !target) return;
+        focus.current = undefined;
+        area.focus();
+        area.setSelectionRange(target.start, target.end);
+        const mirror = document.createElement("div");
+        const style = getComputedStyle(area);
+        Object.assign(mirror.style, {
+            position: "absolute",
+            visibility: "hidden",
+            whiteSpace: "pre-wrap",
+            overflowWrap: "break-word",
+            font: style.font,
+            lineHeight: style.lineHeight,
+            width: area.clientWidth + "px",
+            padding: style.padding,
+        });
+        mirror.textContent = area.value.slice(0, target.start) + "\u200b";
+        document.body.appendChild(mirror);
+        area.scrollTop = Math.max(0, mirror.offsetHeight - area.clientHeight / 3);
+        mirror.remove();
+    }, [view, no, full, revision]);
+    if (!data)
+        return (
+            <div className="m-auto space-x-3 text-sm">
+                {doc.error || "正在读取剧本…"}
+                {doc.error && (
+                    <button className={btn} onClick={() => void doc.load()}>
+                        重试
+                    </button>
+                )}
+                <button className={btn} onClick={close}>
+                    返回流程
+                </button>
+            </div>
+        );
+    const info = data;
+    const { project, history: versions } = info;
+    const total = project.episodeCount || cards.at(-1)?.no || 0;
+    const numbers = [...new Set([...Array.from({ length: total }, (_, i) => i + 1), ...report.map((e) => e.no)])].sort(
+        (a, b) => a - b,
+    );
+    const words = report.reduce((s, e) => s + e.words, 0);
+    const done = report.filter((e) => e.dialog + e.actions + e.os > 0).length;
+    const pending = issues.filter((i) => !i.ignored);
+    const first = numbers.find((n) => !report.some((e) => e.no === n)) ?? numbers.at(-1) ?? 1;
+    const readOnly = project.upstreamReadOnly || Object.values(project.gates).some((g) => g.status === "ESCALATED");
+    const canGenerate = !blocked && !readOnly && !locked && !!model;
+    const current = jobs.pending[0];
+    const audit = jobs.audits[no];
+    function go(n: number, start = 0, end = 0) {
+        if (dirty || saving) {
+            setError("请等待保存完成再切换剧集");
+            return;
+        }
+        setNo(n);
+        setFull(false);
+        setView("编辑");
+        setRange(undefined);
+        focus.current = { start, end };
+        setRevision((x) => x + 1);
+    }
+    function jump(i: Issue) {
+        const body = report.find((e) => e.no === i.no)?.body.replace(/\r\n/g, "\n");
+        if (!body || i.resolved) return;
+        const pos = body
+            .split("\n")
+            .slice(0, i.line - 1)
+            .reduce((n, l) => n + l.length + 1, 0);
+        go(i.no, pos, pos + i.excerpt.length);
+    }
+    async function mutate(payload: object) {
+        setLoading(true);
+        setError("");
+        try {
+            doc.update({ ...info, ...(await post<Partial<Desk>>(id, { base: info.base, ...payload })) });
+        } catch (e) {
+            setError(message(e));
+        } finally {
+            setLoading(false);
+        }
+    }
+    async function run(tasks: Work[]) {
+        if (!tasks.length || blocked) return;
+        setNotice("");
+        setRange(undefined);
+        await jobs.run(tasks);
+        if (!tasks[0].audit) {
+            setView("候选");
+            setNo(tasks[0].no);
+            setFull(false);
+        }
+    }
+    function optimize(entries: Issue[]) {
+        void run(
+            [...new Set(entries.map((i) => i.no))].map((n) => ({
+                no: n,
+                instruction: "仅修复所选问题，保留其他台词和剧情。" + instruction,
+                ids: entries.filter((i) => i.no === n).map((i) => i.id),
+            })),
+        );
+    }
+    function put(c: Candidate) {
+        jobs.setCandidates((old) => [...old.filter((item) => item.no !== c.no), c]);
+        setView("候选");
+    }
+    async function accept(entries: Candidate[], source = "采用候选") {
+        try {
+            let updated = info.text;
+            for (const c of entries) {
+                if (
+                    c.base !== info.base ||
+                    info.locked.includes(c.no) ||
+                    c.before !== (report.find((e) => e.no === c.no)?.body ?? "")
+                )
+                    throw Error("原稿已变化或已锁定，请重新生成");
+                updated = replaceEpisode(updated, c.no, c.body);
+            }
+            const ok = await doc.save(updated, {
+                source,
+                model: entries[0].model,
+                note: entries.map((e) => "第" + e.no + "集 " + e.note).join("；"),
+            });
+            if (ok) {
+                const remaining = jobs.candidates.filter((c) => !entries.includes(c));
+                const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(updated));
+                const base = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+                jobs.setCandidates(remaining.map((c) => (c.base === info.base ? { ...c, base } : c)));
+                setView("编辑");
+                setFull(false);
+                setNotice("已备份原稿并保存，请复核上下集衔接");
+            }
+        } catch (e) {
+            setError(message(e));
+        }
+    }
+    async function openVersion(version: Version) {
+        setLoading(true);
+        try {
+            const v = await post<{ before: string; after: string }>(id, { action: "version", id: version.id });
+            const get = (value: string) => scriptIndex(value).find((e) => e.no === no)?.body ?? "";
+            setHistory({ before: get(v.before), after: get(v.after), version });
+            setView("版本");
+        } catch (e) {
+            setError(message(e));
+        } finally {
+            setLoading(false);
+        }
+    }
+    function historical(body: string): Candidate {
+        return { no, body, before: ep?.body ?? "", base: info.base, note: "历史版本 " + history?.version.at };
+    }
+    function selectText(area: HTMLTextAreaElement) {
+        const { selectionStart: a, selectionEnd: b } = area;
+        if (a === b) {
+            setRange(undefined);
+            return;
+        }
+        const value = full ? text : (ep?.body ?? "");
+        const start = offset(value, a),
+            end = offset(value, b);
+        if (!full) {
+            setRange([start, end]);
+            return;
+        }
+        const target = report.find((e) => start >= e.start && end <= e.end);
+        if (target) {
+            setNo(target.no);
+            setRange([start - target.start, end - target.start]);
+        } else {
+            setRange(undefined);
+            setNotice("选区须在同一集内");
+        }
+    }
+    const display = full ? text : (ep?.body ?? "");
+    function manual(value: string) {
+        setRange(undefined);
+        setNotice("");
+        if (display.includes("\r\n")) value = value.replace(/\n/g, "\r\n");
+        if (full) doc.edit(value);
+        else if (ep) {
+            try {
+                doc.edit(replaceEpisode(text, no, value));
+            } catch (e) {
+                setError(message(e) + "，如需修改集号请切至全文");
+            }
+        }
+    }
+    const currentStatus = jobs.running
+        ? jobs.paused
+            ? "暂停中"
+            : "生成中"
+        : current
+          ? jobs.failed[current.no]
+              ? "生成失败"
+              : "已暂停或停止"
+          : "空闲";
+    return (
+        <div className="flex h-full min-h-0 w-full flex-col bg-background text-xs text-foreground">
+            <header className="space-y-2 border-b bg-card/50 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    <button className={btn} disabled={dirty || busy} onClick={close}>
+                        流程与文件
+                    </button>
+                    <strong className="max-w-60 truncate text-sm">{project.name}</strong>
+                    <span>
+                        {project.activeGate} · {project.gates[project.activeGate].label} ·{" "}
+                        {project.tier === "2min" ? "两分钟" : "一分钟"}
+                    </span>
+                    <select
+                        aria-label="文本模型"
+                        className={field + " ml-auto max-w-52"}
+                        disabled={busy}
+                        value={model ? [model.groupId, model.model, model.scriptId].join("::") : ""}
+                        onChange={(e) => select(e.target.value)}
+                    >
+                        {!models.length && <option value="">未配置文本模型</option>}
+                        {models.map((m) => {
+                            const k = [m.groupId, m.model, m.scriptId].join("::");
+                            return (
+                                <option value={k} key={k}>
+                                    {m.channelName} / {m.model}
+                                </option>
+                            );
+                        })}
+                    </select>
+                    <span aria-live="polite">
+                        {saving ? "保存中" : dirty ? (doc.error ? "未保存" : "等待自动保存") : "已保存"} ·{" "}
+                        {new Date(info.savedAt).toLocaleString()}
+                    </span>
+                    <button className={primary} disabled={busy || !dirty || !!problem} onClick={() => void doc.save()}>
+                        {doc.error ? "重试保存" : "立即保存"}
+                    </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+                    <span className="text-foreground">
+                        已写 {done} / {total || "未定"} 集 · {percent(done, total)}
+                    </span>
+                    {!!total && <progress className="h-1.5 w-24 accent-primary" max={total} value={done} />}
+                    <span>
+                        待写 {total ? Math.max(0, total - done) : "未定"} · 批次 {batchNumber(total, first)}
+                    </span>
+                    <span>
+                        {words} 有效汉字 · 集均 {done ? Math.round(words / done) : "—"}
+                    </span>
+                    <span>
+                        锁定 {info.locked.length} · 待处理 {pending.length}
+                    </span>
+                    <span>
+                        任务 {currentStatus}
+                        {current && " · 第 " + current.no + " 集"}
+                        {jobs.total
+                            ? " · 完成 " +
+                              (jobs.total - jobs.pending.length) +
+                              " / " +
+                              jobs.total +
+                              " · 剩余 " +
+                              jobs.pending.length
+                            : ""}
+                    </span>
+                    {jobs.running && (
+                        <>
+                            <button className={btn} onClick={() => void jobs.control(jobs.paused ? "resume" : "pause")}>
+                                {jobs.paused ? "继续" : "暂停"}
+                            </button>
+                            <button className={btn} onClick={() => void jobs.control("stop")}>
+                                停止
+                            </button>
+                        </>
+                    )}
+                    {!jobs.running && current && (
+                        <button className={btn} disabled={blocked} onClick={() => void jobs.run()}>
+                            {jobs.failed[current.no] ? "重试失败项并继续" : "继续任务"}
+                        </button>
+                    )}
+                </div>
+                {(doc.error || problem || notice || (current && jobs.failed[current.no])) && (
+                    <div
+                        role="status"
+                        className={
+                            doc.error || problem || (current && jobs.failed[current.no])
+                                ? "text-destructive"
+                                : "text-primary"
+                        }
+                    >
+                        {doc.error || problem || jobs.failed[current?.no] || notice}
+                        {doc.error && (
+                            <button className={btn} disabled={busy} onClick={() => void doc.load()}>
+                                保留本地草稿并重载
+                            </button>
+                        )}
+                    </div>
+                )}
+                {Object.entries(doc.drafts).map(([key, d]) => (
+                    <details key={key}>
+                        <summary>
+                            发现本机未保存草稿 · {d.base === info.base ? "可恢复" : "原稿有变动，请复制后合并"}
+                        </summary>
+                        <textarea className="w-full" readOnly value={d.text} />
+                        <button
+                            className={btn}
+                            disabled={blocked || d.base !== info.base || readOnly}
+                            onClick={() => {
+                                setFull(true);
+                                setView("编辑");
+                                doc.edit(d.text);
+                            }}
+                        >
+                            恢复到编辑器
+                        </button>
+                        <button className={btn} onClick={() => void doc.discard(key)}>
+                            移除此草稿
+                        </button>
+                    </details>
+                ))}
+            </header>
+            <div className="flex min-h-0 flex-1 overflow-x-auto">
+                {left && (
+                    <aside className="flex w-52 shrink-0 flex-col border-r bg-muted/15">
+                        <div className="grid grid-cols-2 gap-1 p-2">
+                            <input
+                                className={field}
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                                placeholder="搜索集号"
+                            />
+                            <select
+                                aria-label="创作状态"
+                                className={field}
+                                value={filter}
+                                onChange={(e) => setFilter(e.target.value)}
+                            >
+                                <option value="">全部状态</option>
+                                {states.map((s) => (
+                                    <option key={s}>{s}</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-auto">
+                            {!numbers.length && (
+                                <p className="p-3 text-muted-foreground">
+                                    完成 G3 故事卡后可按集创作。已有正文可在全文模式编辑。
+                                </p>
+                            )}
+                            {numbers.map((n) => {
+                                const e = report.find((r) => r.no === n),
+                                    lock = info.locked.includes(n),
+                                    count = pending.filter((i) => i.no === n).length;
+                                const status =
+                                    jobs.running && current?.no === n
+                                        ? "生成中"
+                                        : jobs.failed[n]
+                                          ? "生成失败"
+                                          : lock
+                                            ? "已锁定"
+                                            : jobs.candidates.some((c) => c.no === n)
+                                              ? "待审核"
+                                              : !e
+                                                ? "未创作"
+                                                : e.issues.some(
+                                                        (i) => !info.ignored.includes(i.id) && i.level !== "INFO",
+                                                    )
+                                                  ? "存在问题"
+                                                  : project.gates.G4.status === "GO"
+                                                    ? "已完成"
+                                                    : project.gates.G4.executed
+                                                      ? "待审核"
+                                                      : "草稿";
+                                if ((filter && filter !== status) || (query && !String(n).includes(query))) return null;
+                                return (
+                                    <button
+                                        key={n}
+                                        className={
+                                            "block w-full space-y-1 border-b px-3 py-2.5 text-left hover:bg-accent " +
+                                            (n === no ? "bg-primary/10" : "")
+                                        }
+                                        onClick={() => go(n)}
+                                    >
+                                        <div className="flex justify-between gap-1">
+                                            <strong className="truncate">
+                                                第 {n} 集 {e?.title || cards.find((c) => c.no === n)?.title}
+                                            </strong>
+                                            <span className="shrink-0 text-primary">{status}</span>
+                                        </div>
+                                        <div className="text-muted-foreground">
+                                            {e
+                                                ? e.words +
+                                                  "字 · " +
+                                                  e.scenes +
+                                                  "场 · " +
+                                                  e.score +
+                                                  "分 · " +
+                                                  count +
+                                                  "项"
+                                                : "尚无正文"}
+                                            {lock && status !== "已锁定" ? " · 锁定" : ""}
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </aside>
+                )}
+                <main className="flex min-w-96 flex-1 flex-col">
+                    <nav className="flex flex-wrap items-center gap-1 border-b p-2">
+                        <button className={btn} onClick={() => setLeft(!left)}>
+                            {left ? "收起目录" : "分集目录"}
+                        </button>
+                        <button
+                            className={btn}
+                            disabled={!!problem && full}
+                            onClick={() => {
+                                setFull(problem ? true : !full);
+                                setView("编辑");
+                                setRange(undefined);
+                            }}
+                        >
+                            {full ? "单集" : "全文"}
+                        </button>
+                        <button className={btn} onClick={() => setStory(!story)}>
+                            故事卡
+                        </button>
+                        <button
+                            className={btn}
+                            disabled={!ep}
+                            onClick={() =>
+                                void navigator.clipboard.writeText(ep!.body).then(
+                                    () => setNotice("已复制本集"),
+                                    () => setError("复制失败，请手动选择正文"),
+                                )
+                            }
+                        >
+                            复制本集
+                        </button>
+                        <button
+                            className={btn}
+                            disabled={blocked || !ep || readOnly}
+                            onClick={() => void mutate({ action: "lock", no, locked: !locked })}
+                        >
+                            {locked ? "解锁" : "锁定"}
+                        </button>
+                        <button
+                            className={btn}
+                            disabled={!jobs.candidates.length && view === "编辑"}
+                            onClick={() => setView(view === "编辑" ? "候选" : "编辑")}
+                        >
+                            {view === "编辑" ? "候选 " + jobs.candidates.length : "回正文"}
+                        </button>
+                        <button className={btn + " ml-auto"} onClick={() => setRight(!right)}>
+                            {right ? "收起侧栏" : "体检与历史"}
+                        </button>
+                    </nav>
+                    {story && (
+                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap border-b bg-muted/30 p-3 font-sans leading-6">
+                            {card?.body || "本集尚无故事卡"}
+                        </pre>
+                    )}
+                    {view === "编辑" ? (
+                        <>
+                            {ep || full ? (
+                                <textarea
+                                    ref={editor}
+                                    aria-label="剧本正文"
+                                    spellCheck={false}
+                                    className="min-h-32 w-full flex-1 resize-none bg-background px-[6%] py-6 text-base leading-8 outline-none selection:bg-primary/30 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
+                                    value={display}
+                                    readOnly={
+                                        readOnly || (!full && locked) || jobs.running || loading || (saving && !dirty)
+                                    }
+                                    onChange={(e) => manual(e.target.value)}
+                                    onSelect={(e) => selectText(e.currentTarget)}
+                                    onKeyDown={(e) => {
+                                        if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+                                            e.preventDefault();
+                                            if (!busy && dirty) void doc.save();
+                                        }
+                                    }}
+                                />
+                            ) : (
+                                <div className="m-auto p-4 text-muted-foreground">
+                                    第 {no} 集尚无正文。可根据已放行的故事卡生成，或切到全文手写。
+                                </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2 border-t p-3">
+                                <input
+                                    className={field + " min-w-36 flex-1"}
+                                    value={instruction}
+                                    onChange={(e) => setInstruction(e.target.value)}
+                                    placeholder="修改要求，如保留剧情、加强结尾悬念"
+                                />
+                                <select
+                                    aria-label="改写方式"
+                                    className={field}
+                                    value={command}
+                                    onChange={(e) => setCommand(e.target.value)}
+                                >
+                                    {commands.map((k) => (
+                                        <option key={k}>{k}</option>
+                                    ))}
+                                </select>
+                                <button
+                                    className={btn}
+                                    disabled={!ep || !canGenerate || (command === "自定义" && !instruction.trim())}
+                                    onClick={() => void run([{ no, range, instruction: command + " " + instruction }])}
+                                >
+                                    {range ? "修改选区" : "修改整集"}
+                                </button>
+                                <button
+                                    className={primary}
+                                    disabled={!canGenerate || (!ep && !card)}
+                                    onClick={() => void run([{ no, instruction: "重写整集 " + instruction }])}
+                                >
+                                    {ep ? "重写" : "生成"}第 {no} 集
+                                </button>
+                            </div>
+                        </>
+                    ) : view === "候选" ? (
+                        <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+                            <div className="flex flex-wrap gap-1">
+                                {jobs.candidates.map((c) => (
+                                    <button
+                                        key={c.no}
+                                        className={c.no === no ? primary : btn}
+                                        onClick={() => setNo(c.no)}
+                                    >
+                                        第 {c.no} 集
+                                    </button>
+                                ))}
+                            </div>
+                            {candidate ? (
+                                <>
+                                    <p>{candidate.note} · 红删 / 绿增 / 双色为修改</p>
+                                    <div className="flex flex-wrap gap-1">
+                                        <button
+                                            className={primary}
+                                            disabled={blocked || locked || readOnly}
+                                            onClick={() => void accept([candidate])}
+                                        >
+                                            采用本集
+                                        </button>
+                                        <button
+                                            className={btn}
+                                            disabled={blocked || readOnly}
+                                            onClick={() => void accept(jobs.candidates)}
+                                        >
+                                            全部采用
+                                        </button>
+                                        <button
+                                            className={btn}
+                                            disabled={!canGenerate || !candidate.work}
+                                            onClick={() => void run([candidate.work!])}
+                                        >
+                                            重新生成
+                                        </button>
+                                        <button
+                                            className={btn}
+                                            disabled={busy}
+                                            onClick={() => {
+                                                jobs.setCandidates((cs) => cs.filter((c) => c !== candidate));
+                                                setView("编辑");
+                                            }}
+                                        >
+                                            拒绝本集
+                                        </button>
+                                        <button
+                                            className={btn}
+                                            disabled={busy}
+                                            onClick={() => {
+                                                jobs.setCandidates([]);
+                                                setView("编辑");
+                                            }}
+                                        >
+                                            全部拒绝
+                                        </button>
+                                    </div>
+                                    <Diff before={candidate.before} after={candidate.body} data={info} />
+                                </>
+                            ) : (
+                                <p>请从上方选择已有候选，或返回正文。</p>
+                            )}
+                        </div>
+                    ) : (
+                        history && (
+                            <div className="flex min-h-0 flex-col gap-2 p-3">
+                                <p>
+                                    第 {no} 集 · {history.version.source} · {history.version.note}{" "}
+                                    {history.version.model}
+                                </p>
+                                <div className="flex flex-wrap gap-1">
+                                    {[history.before, history.after].map(
+                                        (v, i) =>
+                                            v && (
+                                                <div className="flex gap-1" key={i}>
+                                                    <button
+                                                        disabled={blocked || locked || readOnly}
+                                                        className={btn}
+                                                        onClick={() => void accept([historical(v)], "历史恢复")}
+                                                    >
+                                                        恢复{i ? "修改后" : "修改前"}
+                                                    </button>
+                                                    <button
+                                                        className={btn}
+                                                        disabled={blocked}
+                                                        onClick={() => put(historical(v))}
+                                                    >
+                                                        转候选
+                                                    </button>
+                                                </div>
+                                            ),
+                                    )}
+                                </div>
+                                <Diff before={history.before} after={history.after} data={info} />
+                            </div>
+                        )
+                    )}
+                </main>
+                {right && (
+                    <aside className="flex w-72 shrink-0 flex-col border-l xl:w-80">
+                        <div className="flex gap-1 border-b p-2">
+                            {tabs.map((k) => (
+                                <button key={k} className={k === tab ? primary : btn} onClick={() => setTab(k)}>
+                                    {k}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="min-h-0 flex-1 space-y-2 overflow-auto p-3">
+                            {tab === "体检" && (
+                                <>
+                                    <div className="flex items-center justify-between">
+                                        <strong>本地体检 · {pending.length} 项</strong>
+                                        <button
+                                            className={btn}
+                                            disabled={blocked}
+                                            onClick={() => {
+                                                setRevision((x) => x + 1);
+                                                setNotice("已按当前正文重新体检");
+                                            }}
+                                        >
+                                            重新体检
+                                        </button>
+                                    </div>
+                                    <IssuePanel
+                                        data={info}
+                                        issues={issues}
+                                        jump={jump}
+                                        toggle={(i) => void mutate({ action: "ignore", issue: i.id })}
+                                        run={optimize}
+                                        busy={blocked || readOnly}
+                                    />
+                                </>
+                            )}
+                            {tab === "数据" && <Statistics report={report} no={no} go={go} />}
+                            {tab === "历史" && (
+                                <>
+                                    <strong>第 {no} 集 · 版本记录</strong>
+                                    {!versions.some((v) => v.numbers.includes(no)) && <p>本集还没有保存记录。</p>}
+                                    {versions
+                                        .filter((v) => v.numbers.includes(no))
+                                        .map((v) => (
+                                            <button
+                                                className="block w-full border-b py-2 text-left hover:bg-accent"
+                                                key={v.id}
+                                                disabled={blocked}
+                                                onClick={() => void openVersion(v)}
+                                            >
+                                                <p>
+                                                    {v.source} · {new Date(v.at).toLocaleString()}
+                                                </p>
+                                                <p className="line-clamp-2 text-muted-foreground">
+                                                    {v.note} {v.model} · 涉及 {v.numbers.join("、")} 集
+                                                </p>
+                                            </button>
+                                        ))}
+                                </>
+                            )}
+                            {tab === "审稿" && (
+                                <>
+                                    <p>第 {no} 集 · 语义连续性审稿</p>
+                                    <button
+                                        className={primary}
+                                        disabled={blocked || !model || !ep}
+                                        onClick={() => void run([{ no, instruction: "", audit: true }])}
+                                    >
+                                        AI 检查本集 · 1 次调用
+                                    </button>
+                                    <button
+                                        className={btn}
+                                        disabled={blocked || !model || !report.length}
+                                        onClick={() =>
+                                            void run(report.map((e) => ({ no: e.no, instruction: "", audit: true })))
+                                        }
+                                    >
+                                        全剧逐集审稿 · {report.length} 次调用
+                                    </button>
+                                    {audit &&
+                                        (audit.base !== info.base || dirty ? (
+                                            <p>正文发生变化，原审稿已过期</p>
+                                        ) : !audit.items.length ? (
+                                            <p>模型未提出问题</p>
+                                        ) : (
+                                            audit.items.map((i, index) => (
+                                                <button
+                                                    key={index}
+                                                    className="space-y-1 border-b py-2 text-left leading-5 hover:bg-accent"
+                                                    onClick={() => {
+                                                        const pos = ep!.body.indexOf(i.quote);
+                                                        go(
+                                                            no,
+                                                            ep!.body.slice(0, pos).replace(/\r/g, "").length,
+                                                            ep!.body.slice(0, pos + i.quote.length).replace(/\r/g, "")
+                                                                .length,
+                                                        );
+                                                    }}
+                                                >
+                                                    <p className="text-muted-foreground">{i.quote}</p>
+                                                    <p>{i.reason}</p>
+                                                    <p>{i.advice}</p>
+                                                </button>
+                                            ))
+                                        ))}
+                                    {info.ledger.map((l, i) => (
+                                        <p key={i} className="text-destructive">
+                                            {l.target} · {l.detail}
+                                        </p>
+                                    ))}
+                                    <p className="text-muted-foreground">下列流程记录可能早于最近修订，供交叉核对。</p>
+                                    {[
+                                        ["批次审稿与记忆", info.memory],
+                                        ["G5 全剧会诊", info.review],
+                                    ].map(([label, content]) => (
+                                        <details key={label}>
+                                            <summary>{label}</summary>
+                                            <pre className="whitespace-pre-wrap font-sans leading-6">
+                                                {content || "尚无记录"}
+                                            </pre>
+                                        </details>
+                                    ))}
+                                </>
+                            )}
+                        </div>
+                    </aside>
+                )}
+            </div>
+        </div>
+    );
+}
