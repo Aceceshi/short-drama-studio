@@ -82,7 +82,7 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
     );
     const ep = report.find((e) => e.no === no),
         card = cards.find((e) => e.no === no);
-    const busy = saving || loading || jobs.running;
+    const busy = doc.reloading || saving || loading || jobs.running;
     const blocked = dirty || busy || !!problem;
     const locked = !!data?.locked.includes(no);
     const candidate = jobs.candidates.find((c) => c.no === no);
@@ -207,16 +207,15 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
                     throw Error("原稿已变化或已锁定，请重新生成");
                 updated = replaceEpisode(updated, c.no, c.body);
             }
-            const ok = await doc.save(updated, {
+            const base = await doc.save(updated, {
                 source,
                 model: entries[0].model,
                 note: entries.map((e) => "第" + e.no + "集 " + e.note).join("；"),
             });
-            if (ok) {
-                const remaining = jobs.candidates.filter((c) => !entries.includes(c));
-                const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(updated));
-                const base = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-                jobs.setCandidates(remaining.map((c) => (c.base === info.base ? { ...c, base } : c)));
+            if (base) {
+                jobs.setCandidates((old) =>
+                    old.filter((c) => !entries.includes(c)).map((c) => (c.base === info.base ? { ...c, base } : c)),
+                );
                 setView("编辑");
                 setFull(false);
                 setNotice("已备份原稿并保存，请复核上下集衔接");
@@ -556,7 +555,7 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
                                     className="min-h-32 w-full flex-1 resize-none bg-background px-[6%] py-6 text-base leading-8 outline-none selection:bg-primary/30 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
                                     value={display}
                                     readOnly={
-                                        readOnly || (!full && locked) || jobs.running || loading || (saving && !dirty)
+                                        readOnly || (!full && locked) || jobs.running || loading || doc.reloading || (saving && !dirty)
                                     }
                                     onChange={(e) => manual(e.target.value)}
                                     onSelect={(e) => selectText(e.currentTarget)}
