@@ -106,6 +106,7 @@ export interface DramaProjectState {
     tier: DramaTier;
     direction?: string;
     episodeCount?: number;
+    reconcileScript?: boolean;
     specialApprover?: string;
     genre: string;
     logline: string;
@@ -220,6 +221,7 @@ export function runDramaGateStep(
     payload: {
         episodeCount?: number;
         specialApprover?: string;
+        confirmScript?: boolean;
         acceptDraft?: boolean;
         model?: { groupId: string; model: string; scriptId: string };
         track?: "J" | "S";

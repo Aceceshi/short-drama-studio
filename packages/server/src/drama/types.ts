@@ -79,6 +79,7 @@ export interface DramaProjectState {
     tier: DramaTier;
     direction?: string;
     episodeCount?: number;
+    reconcileScript?: boolean;
     specialApprover?: string;
     genre: string;
     logline: string;

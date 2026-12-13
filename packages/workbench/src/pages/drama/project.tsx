@@ -81,13 +81,13 @@ const GATE_STEP_CONFIG: Record<
     },
     G3: {
         button: "AI 生成分集故事卡",
-        desc: "按设定和目标集数拆解每一集的钩子与冲突",
+        desc: "先规划全剧阶段大纲，再按锁定方向每批生成 3–5 集。中断后再次执行可续跑。",
         needsModel: true,
         primaryFiles: ["03-故事卡/分集故事卡.md"],
     },
     G4: {
         button: "续写下一批或复验全稿",
-        desc: "每次续写 3–5 集，写完后逐批校验。已有全稿时仅复验。",
+        desc: "每批续写 3–5 集并更新《批次审稿与伏笔》，全稿完成后逐批校验。",
         needsModel: true,
         validationKind: "g4",
         validationLabel: "重新运行 G4 正文与旧名防泄露校验",
@@ -101,8 +101,8 @@ const GATE_STEP_CONFIG: Record<
         primaryFiles: ["05-审稿与会诊记录.md"],
     },
     G6: {
-        button: "AI 执行 D1 台词精修（自动备份）",
-        desc: "备份原稿后去 AI 腔精修台词并自动复检，通过后方可放行",
+        button: "生成台词精修草稿",
+        desc: "分批精修并复检。请打开修订草稿审阅，采用时自动备份原稿。",
         needsModel: true,
         validationKind: "g4",
         validationLabel: "重新运行 G4 复检校验",
@@ -447,10 +447,13 @@ export default function DramaProjectPage() {
             setMessage({ type: "err", text: "请先在右上角「设置 → 渠道」配置一个文本模型" });
             return;
         }
+        const confirmScript = selectedGate === "G4" && project.reconcileScript;
+        if (confirmScript && !window.confirm("故事卡已更新。请先核对并修订已有正文。确认正文与新故事卡一致并继续？")) return;
         setRunningGateStep(true);
         setMessage(null);
         try {
             const res = await runDramaGateStep(project.id, selectedGate, {
+                confirmScript,
                 acceptDraft,
                 specialApprover: approver,
                 episodeCount: selectedGate === "G3" ? Number(episodeCount) : undefined,
@@ -1387,7 +1390,8 @@ export default function DramaProjectPage() {
                                                     {validating ? "校验中..." : stepConfig.validationLabel}
                                                 </button>
                                                 {stepConfig.supportsAutofix &&
-                                                    activeGateRecord.executed &&
+                                                    (activeGateRecord.executed || (selectedGate === "G6" && project.lastValidation?.targetPath === "修订草稿/G6.md")) &&
+                                                    !project.lastValidation?.passed &&
                                                     activeGateRecord.validationPassed === false && (
                                                         <button
                                                             type="button"

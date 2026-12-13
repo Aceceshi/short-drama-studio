@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DramaGateError } from "./gates.js";
-import { runDramaValidation, writingEpisodes } from "./validator.js";
+import { runDramaValidation, writingBatchSize, writingEpisodes } from "./validator.js";
 import type { DramaProjectState, GateId } from "./types.js";
 import type { DramaWorkspaceStore } from "./workspace.js";
 
@@ -44,15 +44,17 @@ export async function reviewDraft(store: DramaWorkspaceStore, project: DramaProj
     const dir = store.getProjectDir(project.id);
     const draft = draftFile(gate);
     const baseline = path.join(dir, ".draft-" + gate);
+    const fingerprint = (state: DramaProjectState) =>
+        digest(JSON.stringify([original, state.gates[gate].updatedAt, state.totalRecycleCount, state.direction]));
     if (candidate !== undefined) {
         await store.writeProjectFile(project.id, draft, candidate + "\n");
-        await saveText(baseline, digest(original));
+        await saveText(baseline, fingerprint(project));
     }
     const text = (await store.readProjectFile(project.id, draft)).content;
     const validation = await runDramaValidation(dir, { kind: "g4", tier: project.tier, targetPath: draft });
     const latest = await store.getProject(project.id);
     if (latest.activeGate !== gate || latest.gates[gate].status === "GO" ||
-        digest(original) !== await readFile(baseline, "utf8") ||
+        fingerprint(latest) !== await readFile(baseline, "utf8") ||
         (await store.readProjectFile(project.id, scriptFile)).content !== original ||
         (await store.readProjectFile(project.id, draft)).content !== text) {
         throw new DramaGateError("STALE", "原稿或步骤已变动，请重新生成草稿", 409);
@@ -75,4 +77,64 @@ export async function reviewDraft(store: DramaWorkspaceStore, project: DramaProj
 
 export function verifyRange(text: string, first: number, count: number) {
     if (writingEpisodes(text, first).length !== count) throw new DramaGateError("RANGE", "返回集数不完整，请继续执行以重试该批", 422);
+}
+
+type Generate = ReturnType<typeof checkpoints>;
+
+// Keep the existing extraction window, carrying every chapter into the reduction.
+export async function readBook(source: string, generate: Generate) {
+    const window = 12000;
+    if (source.length <= window) return { summary: source, notes: "" };
+    const chunks: string[] = [];
+    let buffer = "";
+    for (const chapter of source.split(/(?=^(?:#+\s*)?第[零〇一二三四五六七八九十百千万两\d]+[章节卷回])/mu)) {
+        if (buffer && buffer.length + chapter.length > window) {
+            chunks.push(buffer);
+            buffer = "";
+        }
+        buffer += chapter;
+        while (buffer.length > window) {
+            let end = buffer.lastIndexOf("\n", window - 1) + 1 || window;
+            if (/[\uD800-\uDBFF]/.test(buffer[end - 1])) end--;
+            chunks.push(buffer.slice(0, end));
+            buffer = buffer.slice(end);
+        }
+    }
+    if (buffer) chunks.push(buffer);
+    const notes: string[] = [];
+    for (const [index, chunk] of chunks.entries()) {
+        const note = await generate(`拆书片段 ${index+1}/${chunks.length}。记录原章节范围、人物关系、时间线、反转、道具、伏笔及回收证据和结局。不得补写。\n${chunk}`);
+        notes.push(`## 原文片段 ${index+1}\n${note}`);
+    }
+    let level = notes;
+    while (level.length > 1) {
+        const next: string[] = [];
+        for (let i = 0; i < level.length; i += 5) {
+            next.push(await generate("按原顺序汇总以下拆书记录，保留关键人物、章节索引、伏笔及最终结局，不推测缺失信息。\n" + level.slice(i, i+5).join("\n")));
+        }
+        level = next;
+    }
+    return { summary: level[0], notes: notes.join("\n\n") };
+}
+
+export async function batchMemory(episodes: string[], canon: string, generate: Generate) {
+    let memory = "";
+    const reviews: string[] = [];
+    for (let start = 0; start < episodes.length;) {
+        const end = start + writingBatchSize(episodes.length - start);
+        const prompt = [
+            `逐集审核第 ${start+1}–${end} 集。列出集号、场次、冲突、钩子、因果问题与修改建议。然后单独一行写 ## 连续性记忆。`,
+            "在该标题后更新累计人物关系、认知、道具归属、时间线和伏笔台账。逐条保留未回收线索的编号、埋设集、回收期限、状态、证据，标注超期与矛盾。不得改写正典。",
+            "正典", canon, "上批记忆", memory, "本批正文", episodes.slice(start, end).map(episode => episode.trim()).join("\n"),
+        ].join("\n");
+        const marker = /^## 连续性记忆[ \t]*$/m;
+        const result = await generate(prompt, text => {
+            const parts = text.split(marker);
+            if (parts.length !== 2 || !parts.every(part => part.trim())) throw new DramaGateError("MEMORY", "批审未返回完整记忆，请重试", 422);
+        });
+        memory = result.split(marker)[1].trim();
+        reviews.push(`# 第 ${start+1}–${end} 集批审\n${result}`);
+        start = end;
+    }
+    return { memory, reviews: reviews.join("\n\n") };
 }

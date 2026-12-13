@@ -7,11 +7,11 @@ import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
-import { executeModel } from "../models/execute.js";
+import { checkpoints, readBook } from "./writing.js";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { applyGateTransition, DramaGateError, GATE_ORDER, resetForRevalidation } from "./gates.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
-import { autofixGateValidation, runGateStep } from "./runner.js";
+import { verifyProjectStoryboard, autofixGateValidation, callHostTextModel, runGateStep } from "./runner.js";
 import { runDramaValidation } from "./validator.js";
 import { DramaWorkspaceStore, resolveDramaWorkspaceRoot, resolveSafeProjectPath } from "./workspace.js";
 import type { AvailableTextModel, DramaMediaAsset, DramaMediaKind, DramaTrack, GateId } from "./types.js";
@@ -127,6 +127,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const result = await runGateStep(store, options?.storage, id, gateId, {
                 episodeCount: req.body?.episodeCount,
                 specialApprover: req.body?.specialApprover,
+                confirmScript: req.body?.confirmScript === true,
                 acceptDraft: req.body?.acceptDraft === true,
                 model: req.body?.model,
                 track: req.body?.track,
@@ -158,6 +159,9 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             const id = String(req.params.id);
             const gateId = String(req.params.gate).toUpperCase() as GateId;
             const current = await store.getProject(id);
+            if (req.body?.action === "go" && gateId === "G7B") await verifyProjectStoryboard(store, current);
+            if (req.body?.action === "go" && gateId === "G4" && current.reconcileScript)
+                throw new DramaGateError("STALE", "请先执行 G4 核对新版故事卡与已有正文", 409);
             const updated = applyGateTransition(current, gateId, req.body ?? {});
             if (req.body?.action === "go" && gateId === "G2") {
                 const choice = req.body.direction;
@@ -222,10 +226,11 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
             ].find(([prefix]) => before.path.startsWith(prefix))?.[1] as GateId | undefined;
             if (before.content !== content && owner && !before.readOnly) {
                 if (GATE_ORDER.some(key => project.gates[key].status === "ESCALATED")) throw new DramaGateError("FROZEN", "请先解冻", 409);
+                if (owner === "G3") project.reconcileScript = true;
                 const record = project.gates[owner];
                 if (record.status === "GO") {
                     resetForRevalidation(project, owner, new Date().toISOString());
-                    record.executed = !before.path.startsWith("00-") && !["G4", "G7B"].includes(owner);
+                    record.executed = !before.path.startsWith("00-") && owner !== "G4";
                 }
                 if (before.path.startsWith("00-")) record.executed = false;
                 record.validationPassed = undefined;
@@ -306,7 +311,9 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 await store.writeProjectFile(id, "00-原始源文本.md", `# 00 原始源文本\n\n${sourceText}\n`);
             }
 
-            const excerpt = sourceText.slice(0, 12000);
+            const selection = { groupId, model, scriptId };
+            const generate = checkpoints(store.getProjectDir(id), ["book", selection], prompt => callHostTextModel(options.storage!, selection, prompt));
+            const { summary: excerpt } = await readBook(sourceText.replace(/^# 00 原始源文本\s*/, ""), generate);
             const prompt = [
                 "你是专业短剧立项责编。请阅读以下剧本或小说原文片段，提炼立项摘要，并且只输出合法 JSON，不要输出其他解释文字。",
                 "JSON 字段要求：",
@@ -316,36 +323,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 excerpt,
             ].join("\n");
 
-            const savedScriptsRecord = await options.storage.read<{ state: SavedCallScripts }>("scripts", "state");
-            const savedScripts = savedScriptsRecord?.value?.state ?? {
-                scripts: [],
-                removedBuiltinIds: [],
-                pluginScripts: [],
-            };
-            const resolvedScript =
-                savedScripts.scripts.find((item) => item.id === scriptId) ??
-                savedScripts.pluginScripts.find((item) => item.id === scriptId) ??
-                (savedScripts.removedBuiltinIds.includes(scriptId)
-                    ? undefined
-                    : builtinCallScripts.find((item) => item.id === scriptId));
-            if (!resolvedScript || resolvedScript.capability !== "text") {
-                throw new DramaGateError("SCRIPT_NOT_FOUND", `找不到可用的文本模型调用脚本: ${scriptId}`, 400);
-            }
-
-            const controller = new AbortController();
-            const result = await executeModel(
-                options.storage,
-                {
-                    action: "text",
-                    call: { groupId, model, scriptId, script: resolvedScript.source, systemPrompt: "", reasoningEffort: "auto" },
-                    prompt,
-                    messages: [{ role: "user", content: prompt }],
-                },
-                controller.signal,
-                () => {},
-            );
-
-            const rawText = typeof result === "string" ? result : JSON.stringify(result);
+            const rawText = await callHostTextModel(options.storage, selection, prompt);
             let parsed: Record<string, unknown>;
             try {
                 parsed = extractJsonObject(rawText);

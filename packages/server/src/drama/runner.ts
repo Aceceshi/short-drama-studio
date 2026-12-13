@@ -1,6 +1,6 @@
 import { buildTimeSlots, d3TrackSubDir, firstPromptPath } from "@infinite-canvas/shared/drama";
 import { mkdir, mkdtemp, readdir, rename, rmdir, writeFile } from "node:fs/promises";
-import { checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
+import { batchMemory, readBook, checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
 import { requireD3Spend } from "./spend.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
 import { CANON_FILE, NAME_HEADER, syncNames } from "./canon.js";
@@ -23,6 +23,7 @@ export interface ModelSelection {
 export interface GateRunOptions {
     episodeCount?: number;
     specialApprover?: string;
+    confirmScript?: boolean;
     acceptDraft?: boolean;
     model?: ModelSelection;
     track?: "J" | "S";
@@ -37,7 +38,7 @@ export interface GateRunResult {
     validation?: ValidationRunSummary;
 }
 
-async function callHostTextModel(storage: FsStorage, sel: ModelSelection | undefined, prompt: string): Promise<string> {
+export async function callHostTextModel(storage: FsStorage, sel: ModelSelection | undefined, prompt: string): Promise<string> {
     if (!sel?.groupId || !sel.model || !sel.scriptId) {
         throw new DramaGateError("MODEL_REQUIRED", "请先在右侧选择一个可用的文本模型（需先在右上角「设置 → 渠道」配置）", 400);
     }
@@ -149,25 +150,36 @@ export async function autofixGateValidation(
         const original = await readIfExists(store, projectId, scriptPath);
         const draft = gate === "G6" ? await readIfExists(store, projectId, "修订草稿/G6.md") : "";
         const script = draft || original;
-        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
+        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md"));
         const currentVal = await runDramaValidation(projectDir, { kind: "g4", targetPath: draft ? "修订草稿/G6.md" : scriptPath, tier: project.tier });
         if (currentVal.passed) {
             if (gate === "G6") throw new DramaGateError("REVIEW", "请审阅并采用精修草稿", 409);
             const updated = await markGateExecution(store, projectId, gate, currentVal);
             return { gate, outputFile: scriptPath, summary: "当前正文已通过 G4 校验，无需返修", project: updated, validation: currentVal };
         }
-        const prompt = [
-            "你是竖屏短剧脚本修复专家。请严格根据以下 Python 自动校验器的硬拦截报告（BLOCK），定向修改剧本正文使其全部达标。",
-            "重点修复要求：",
-            "1. 彻底清除所有 BLK-10 提示的禁用原著旧名，全部替换为 Canon 映射表中的正式剧本新名（绝对不能出现任何原著旧名）。",
-            "2. 对所有 BLK-05 字数不足的集数扩充具体动作（△）与短平快台词，确保每集有效汉字都在 450–580 字之间（第 1 集 ≤ 620 字）。",
-            "3. 保持工业格式 `# 第 N 集`、`N-1 日 内 场景`、`人物：`、`△`、`角色：台词`，严禁出现秒数标记和 AI 腔。",
-            "只输出修复后的完整 Markdown 剧本，不要解释。",
-            `\n【Python 校验拦截报告】：\n${JSON.stringify(currentVal.report, null, 2).slice(0, 4500)}`,
-            `\n【Canon 圣经与禁用旧名表】：\n${canon}`,
-            `\n【待修复剧本】：\n${script}`,
-        ].join("\n");
-        const fixed = stripMarkdownFence(await callHostTextModel(storage, options.model, prompt));
+        const episodes = writingEpisodes(script);
+        if (episodes.length < 3) throw new DramaGateError("BATCH_INCOMPLETE", "请先补齐正文并检查集号", 409);
+        const checkpoint = checkpoints(projectDir, ["fix", gate, project.gates[gate].updatedAt, options.model],
+            prompt => callHostTextModel(storage, options.model, prompt));
+        const parts: string[] = [];
+        for (let i = 0; i < episodes.length;) {
+            const end = i + writingBatchSize(episodes.length - i);
+            const report = batchReport(currentVal.report, parts.length);
+            const prompt = [
+                "你是竖屏短剧脚本修复专家。请严格根据以下 Python 自动校验器的硬拦截报告（BLOCK），定向修改剧本正文使其全部达标。",
+                "重点修复要求：",
+                "1. 彻底清除所有 BLK-10 提示的禁用原著旧名，全部替换为 Canon 映射表中的正式剧本新名（绝对不能出现任何原著旧名）。",
+                project.tier === "2min" ? "2. 保持每集两分钟表演节奏，按专项审批标准修复。" : "2. 对所有 BLK-05 字数不足的集数扩充具体动作（△）与短平快台词，确保每集有效汉字都在 450–580 字之间（第 1 集 ≤ 620 字）。",
+                "3. 保持工业格式 `# 第 N 集`、`N-1 日 内 场景`、`人物：`、`△`、`角色：台词`，严禁出现秒数标记和 AI 腔。",
+                "只输出修复后的完整 Markdown 剧本，不要解释。",
+                `\n【Python 校验拦截报告】：\n${JSON.stringify(report)}`,
+                `\n【Canon 圣经与禁用旧名表】：\n${canon}`,
+                `\n【待修复剧本】：\n${episodes.slice(i, end).join("\n")}`,
+            ].join("\n");
+            parts.push(stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), i+1, end-i))));
+            i = end;
+        }
+        const fixed = parts.join("\n");
         return reviewDraft(store, project, gate, original, fixed);
     }
 
@@ -192,7 +204,7 @@ export async function autofixGateValidation(
                 : `依次保留 # 01｜资产引用、# 02｜视觉风格、# 03｜禁止项、# 04｜分镜，分镜标题下一行写“视频时长：${duration}秒”，每个时间段用二级标题。`,
             `时间段依次为 ${buildTimeSlots(duration).join("、")}。只能引用 @角色_主角.png 和 @场景_主场景.png。`,
             "只输出修复后的完整 Markdown。",
-            `\n【校验报告】：\n${JSON.stringify(currentVal.report, null, 2).slice(0, 3000)}`,
+            `\n【校验报告】：\n${JSON.stringify(currentVal.report, null, 2)}`,
             `\n【原提示词】：\n${currentText}`,
         ].join("\n");
         await requireD3Spend(store, projectId);
@@ -226,6 +238,13 @@ function parseJsonFromAi(raw: string): unknown {
     return JSON.parse(candidate);
 }
 
+function batchReport(report: unknown, index: number) {
+    if (report && typeof report === "object" && "batches" in report && Array.isArray(report.batches)) {
+        return { batch: report.batches[index], blocks: "blocks" in report ? report.blocks : [] };
+    }
+    return report;
+}
+
 function splitScriptIntoEpisodes(script: string): Array<{ epNum: number; text: string }> {
     const matches = [...script.matchAll(/^#{0,3}\s*第\s*(\d+)\s*集[^\n]*$/gm)];
     if (matches.length === 0) {
@@ -241,6 +260,23 @@ function splitScriptIntoEpisodes(script: string): Array<{ epNum: number; text: s
         });
     }
     return episodes;
+}
+
+function verifyStoryboard(project: DramaProjectState, storyboardSections: ReturnType<typeof parseStoryboardSections>, episodes: ReturnType<typeof splitScriptIntoEpisodes>) {
+    const seconds = project.tier === "2min" ? 120 : 60;
+    const duration = project.d3ShotDuration ?? storyboardSections[0]?.duration;
+    const perEpisode = seconds / (duration ?? 15);
+    if (!duration || storyboardSections.length !== episodes.length * perEpisode ||
+        storyboardSections.some((section, i) => !section.body || section.index !== i + 1 ||
+            section.duration !== duration || section.epNum !== episodes[Math.floor(i / perEpisode)].epNum)) {
+        throw new DramaGateError("INVALID_STORYBOARD", "文字分镜表的镜号、集数、时长或正文不完整，请检查 G7B 产物", 422);
+    }
+}
+
+export async function verifyProjectStoryboard(store: DramaWorkspaceStore, project: DramaProjectState) {
+    const storyboard = await store.readProjectFile(project.id, "08-AI制作衔接/文字分镜表.md");
+    const script = await store.readProjectFile(project.id, scriptFile);
+    verifyStoryboard(project, parseStoryboardSections(storyboard.content), splitScriptIntoEpisodes(script.content));
 }
 
 function extractShotText(item: unknown): string {
@@ -415,22 +451,29 @@ export async function runGateStep(
     }
 
     if (gate === "G1") {
-        const rawSource = (await readIfExists(store, projectId, "00-原始源文本.md")).slice(0, 10000);
+        const source = (await readIfExists(store, projectId, "00-原始源文本.md")).replace(/^# 00 原始源文本\s*/, "");
+        const book = await readBook(source, checkpoints(projectDir, ["book", options.model], generateText));
+        const rawSource = book.summary;
+        if (book.notes) await store.writeProjectFile(projectId, "01A-分章拆书记录.md", book.notes);
         const prompt = [
             "你是竖屏短剧立项责编。请根据以下项目信息与原始素材，直接输出一份规范的 Markdown《01 立项评分与分流卡》。",
             "要求包含：项目定位（细分题材、核心受众、一句话梗概）、立项九宫格评估（商业钩子、冲突密度、人设反差、情绪价值、可拍性）、前 3 集付费卡点建议与分流结论。",
             `项目名称：${project.name}，来源模式：${project.sourceMode}，档位：${project.tier}`,
+            "题材：" + project.genre + "，一句话梗概：" + project.logline,
             rawSource ? `\n【原始素材】：\n${rawSource}` : "\n（无原始素材，请按原创立项给出方案）",
         ].join("\n");
-        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        const content = stripMarkdownFence(await generateText(prompt));
         await store.writeProjectFile(projectId, "01-立项评分与分流卡.md", `${content}\n`);
         const updated = await markGateExecution(store, projectId, gate);
         return { gate, outputFile: "01-立项评分与分流卡.md", summary: "已由 AI 生成立项评分与分流卡", project: updated };
     }
 
     if (gate === "G1A") {
-        const rawSource = (await readIfExists(store, projectId, "00-原始源文本.md")).slice(0, 12000);
-        const g1Card = (await readIfExists(store, projectId, "01-立项评分与分流卡.md")).slice(0, 3000);
+        const source = (await readIfExists(store, projectId, "00-原始源文本.md")).replace(/^# 00 原始源文本\s*/, "");
+        const book = await readBook(source, checkpoints(projectDir, ["book", options.model], generateText));
+        const rawSource = book.summary;
+        if (book.notes) await store.writeProjectFile(projectId, "01A-分章拆书记录.md", book.notes);
+        const g1Card = (await readIfExists(store, projectId, "01-立项评分与分流卡.md"));
         const prompt = [
             "你是短剧改编拆书专家。请根据原始小说/剧本内容，输出 Markdown《01A 改编源文本提取与拆书映射》。",
             "必须包含以下两个明确板块：",
@@ -441,7 +484,7 @@ export async function runGateStep(
             `\n【立项卡】：\n${g1Card}`,
             `\n【原始源文本】：\n${rawSource || "暂无原文，请基于立项卡拟定示例映射表。"}`,
         ].join("\n");
-        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        const content = stripMarkdownFence(await generateText(prompt));
         const canon = await store.readProjectFile(projectId, CANON_FILE);
         const updatedCanon = syncNames(canon.content, content);
         await store.writeProjectFile(projectId, CANON_FILE, updatedCanon, "G1A");
@@ -456,20 +499,20 @@ export async function runGateStep(
     }
 
     if (gate === "G2") {
-        const g1Card = (await readIfExists(store, projectId, "01-立项评分与分流卡.md")).slice(0, 3000);
-        const g1a = (await readIfExists(store, projectId, "01A-改编源文本提取与拆书映射.md")).split(NAME_HEADER)[0].slice(0, 4000);
+        const g1Card = (await readIfExists(store, projectId, "01-立项评分与分流卡.md"));
+        const g1a = (await readIfExists(store, projectId, "01A-改编源文本提取与拆书映射.md")).split(NAME_HEADER)[0];
         const canon = await store.readProjectFile(projectId, CANON_FILE);
         const prompt = [
             "你是竖屏短剧总编剧。请基于立项卡与拆书映射，输出 Markdown《02 方向卡与两版大纲》。",
             "要求包含：",
             "1. 方向 A（强打脸快节奏版）与 方向 B（强悬念反转版）的核心卖点对比与推荐选择。",
-            "2. 前 10 集分阶段结构大纲（1-3 集破冰钩子、4-7 集升级冲突、8-10 集高潮付费卡点）。",
+            "2. 分别给出 A/B 两版全剧主线、结局、各阶段目标、高潮、付费卡点、伏笔埋设与回收，附原著章节依据。",
             "3. 标准人物与核心场景设定（严禁使用任何原著旧名，只能用剧本新名）。",
             `\n【立项卡】：\n${g1Card}`,
             g1a ? `\n【拆书摘要】：\n${g1a}` : "",
             `\n【唯一人物姓名依据，以此处剧本新名为准】：\n${canon.content}`,
         ].join("\n");
-        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+        const content = stripMarkdownFence(await generateText(prompt));
         await store.writeProjectFile(projectId, "02-方向卡与两版大纲.md", `${content}\n`);
         const updated = await markGateExecution(store, projectId, gate);
         return { gate, outputFile: "02-方向卡与两版大纲.md", summary: "已生成方向卡与 A/B 两版大纲", project: updated };
@@ -480,30 +523,49 @@ export async function runGateStep(
         if (!Number.isSafeInteger(count) || count < 3) {
             throw new DramaGateError("INVALID_EPISODE_COUNT", "目标集数必须是至少 3 集的整数", 400);
         }
-        const g2 = (await readIfExists(store, projectId, "02-方向卡与两版大纲.md")).slice(0, 5000);
-        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
-        const prompt = [
-            `你是竖屏短剧编剧。请根据方向卡与大纲生成第 1 集到第 ${count} 集故事卡，每集以独立标题“# 第 N 集”开头，N 为连续阿拉伯数字。`,
-            "每集必须包含：本集标题、核心场景（最多 1-2 个场景）、开篇 3 秒钩子、核心冲突推进、结尾卡点悬念。",
-            "严禁使用任何原著禁用旧名，严格沿用 Canon 中的正式剧本新名。",
-            `\n【方向卡与大纲】：\n${g2}`,
-            `\n【Canon 圣经】：\n${canon}`,
-        ].join("\n");
-        const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
-        if (writingEpisodes(content).length !== count) {
-            throw new DramaGateError("CARD_COUNT", `模型未返回连续的 ${count} 集故事卡，原稿已保留`, 422);
+        const g2 = (await readIfExists(store, projectId, "02-方向卡与两版大纲.md"));
+        const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md"));
+        const choice = project.direction;
+        if (!choice) throw new DramaGateError("DIRECTION", "请先退回 G2 选择并锁定方向", 409);
+        const plan = await checkpoint([
+            `按已锁定方向「${choice}」规划全剧 ${count} 集。写明唯一结局，按连续集号划分阶段，注明每段冲突、关键反转、伏笔回收与对应原著章节。不得混用未选版本。`,
+            g2, canon,
+        ].join("\n"));
+        await store.writeProjectFile(projectId, "03-故事卡/全剧阶段大纲.md", plan);
+        const batches: string[] = [];
+        for (let first = 1; first <= count;) {
+            const size = writingBatchSize(count-first+1);
+            const prompt = [
+                `只生成第 ${first} 集至第 ${first+size-1} 集故事卡，每集以独立标题 # 第 N 集 开头，使用连续阿拉伯数字。`,
+                "每集包含本集标题、对应原文、核心场景、开篇钩子、冲突推进、人物认知变化、伏笔与结尾卡点。只用正典新名。",
+                "已锁定方向：" + choice, plan, canon, "上一批故事卡", batches.at(-1) ?? "无",
+            ].join("\n");
+            batches.push(stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), first, size))));
+            first += size;
         }
+        const content = batches.join("\n\n");
         const outputFile = "03-故事卡/分集故事卡.md";
         await store.writeProjectFile(projectId, outputFile, `${content}\n`);
         const updated = await markGateExecution(store, projectId, gate);
+        updated.episodeCount = count;
+        updated.reconcileScript = writingEpisodes(await readIfExists(store, projectId, scriptFile)).length > 0;
+        await store.saveProject(updated);
         return { gate, outputFile, summary: `已生成 ${count} 集故事卡`, project: updated };
     }
 
     if (gate === "G4") {
         const scriptPath = "04-剧本正文/剧本正文.md";
-        const cards = writingEpisodes((await store.readProjectFile(projectId, "03-故事卡/分集故事卡.md")).content);
+        const cardText = (await store.readProjectFile(projectId, "03-故事卡/分集故事卡.md")).content;
+        const cards = writingEpisodes(cardText);
+        const canon = (await store.readProjectFile(projectId, CANON_FILE)).content;
+        const remember = checkpoints(projectDir, ["memory", options.model], generateText);
         const previous = await readIfExists(store, projectId, scriptPath);
         const written = writingEpisodes(previous);
+        if (project.reconcileScript) {
+            if (written.length && !options.confirmScript) throw new DramaGateError("STALE", "请核对新版故事卡与已有正文", 409);
+            project.reconcileScript = false;
+            await store.saveProject(project);
+        }
         const remaining = cards.length - written.length;
         if (cards.length < 3 || remaining < 0 || (remaining > 0 && remaining < 3)) {
             throw new DramaGateError("INVALID_BATCH", "请核对故事卡和现有正文集数，剩余集数需能分成每批 3–5 集", 409);
@@ -511,29 +573,35 @@ export async function runGateStep(
         const first = written.length + 1;
         const last = written.length + writingBatchSize(remaining);
         if (remaining) {
-            const canon = (await readIfExists(store, projectId, "06-Canon圣经与伏笔台账.md")).slice(0, 3000);
+            const { memory } = await batchMemory(written, canon, remember);
             const prompt = [
+                "已锁定方向：" + (project.direction ?? "沿用既有大纲"), "前情与伏笔（以正典为准）", memory,
                 `你是专业竖屏短剧编剧，请根据故事卡撰写第 ${first} 集至第 ${last} 集的完整分集剧本正文（档位：${project.tier}）。`,
                 "【必须严格遵守以下工业格式与校验红线，否则会被脚本拦截】：",
                 "1. 每集标题必须是独立一行的 # 第 N 集，N 使用连续阿拉伯数字。",
                 "2. 场景头必须是 `1-1 日 内 场景名`（集号-场号 + 日/夜/黄昏/清晨/傍晚 + 内/外/内外 + 场景名），每集严格控制在 1-2 场。",
                 "3. 每个场景头下一行必须写 `人物：角色A、角色B`。",
                 "4. 动作行必须以 `△` 开头（每集 6-9 行动作），台词行必须是 `角色名：台词内容`（每集 12-16 句短平快台词，单句尽量不超过 15 字，内心独白用小写 `os`）。",
-                "5. 每集正文有效汉字严格控制在 460-580 汉字之间（第 1 集绝对不能超过 620 字，也不能少于 380 字）。",
+                seconds === 120 ? "5. 按两分钟完整表演节奏展开场景，不套用一分钟字数限制。" : "5. 每集正文有效汉字严格控制在 460-580 汉字之间（第 1 集绝对不能超过 620 字，也不能少于 380 字）。",
                 "6. 严禁出现任何秒数或时间码（如 3秒、0:15）、严禁出现 TODO/待定 等占位符、严禁出现 Canon 映射表中的原著禁用旧名。",
                 "7. 不要输出任何解释说明，直接输出完整剧本 Markdown。",
                 `\n【上一集正文】：\n${written.at(-1) ?? "无"}`,
                 `\n【故事卡】：\n${cards.slice(first - 1, last).join("")}`,
                 `\n【Canon 圣经】：\n${canon}`,
             ].join("\n");
-            const content = stripMarkdownFence(await callHostTextModel(requireStorage(), options.model, prompt));
+            const content = stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), first, last-first+1)));
             if (writingEpisodes(content, first).length !== last - first + 1) {
                 throw new DramaGateError("BATCH_COUNT", `模型未返回第 ${first}–${last} 集完整正文，原稿已保留`, 422);
             }
-            if ((await readIfExists(store, projectId, scriptPath)) !== previous) {
+            const next = written.length ? `${previous}\n${content}\n` : `${content}\n`;
+            const review = await batchMemory(writingEpisodes(next), canon, remember);
+            if ((await readIfExists(store, projectId, scriptPath)) !== previous ||
+                (await store.readProjectFile(projectId, CANON_FILE)).content !== canon ||
+                (await store.readProjectFile(projectId, "03-故事卡/分集故事卡.md")).content !== cardText) {
                 throw new DramaGateError("SCRIPT_CHANGED", "生成期间正文已更新，请重新执行本批", 409);
             }
-            await store.writeProjectFile(projectId, scriptPath, written.length ? `${previous}\n${content}\n` : `${content}\n`);
+            await store.writeProjectFile(projectId, "04-批次审稿与伏笔.md", review.reviews);
+            await store.writeProjectFile(projectId, scriptPath, next);
             if (last < cards.length) {
                 const updated = await store.getProject(projectId);
                 updated.gates.G4.executed = false;
@@ -560,17 +628,21 @@ export async function runGateStep(
     if (gate === "G5") {
         const episodes = writingEpisodes((await store.readProjectFile(projectId, scriptFile)).content);
         if (!episodes.length) throw new DramaGateError("EMPTY", "正文为空");
+        const canon = (await store.readProjectFile(projectId, CANON_FILE)).content;
+        const review = await batchMemory(episodes, canon, checkpoints(projectDir, ["memory", options.model], generateText));
+        await store.writeProjectFile(projectId, "04-批次审稿与伏笔.md", review.reviews);
         const reports: string[] = [];
         for (let i = 0; i < episodes.length;) {
             const end = i + writingBatchSize(episodes.length - i);
             const script = episodes.slice(i, end).join("\n");
-            const valSummary = project.lastValidation ? JSON.stringify(project.lastValidation.report, null, 2).slice(0, 2500) : "暂无";
+            const valSummary = project.lastValidation ? JSON.stringify(batchReport(project.lastValidation.report, reports.length)) : "暂无";
             const prompt = [
                 "请扮演四位互不客气的专业短剧审稿专家，对以下批次进行防和稀泥会诊，输出 Markdown《05 审稿与会诊记录》：",
                 "1. 投流买量视角（前 3 秒钩子与付费卡点够不够狠）",
                 "2. 导演可拍性视角（场景调度、动作可视化与道具成本）",
                 "3. 编剧逻辑与爽感视角（人物动机、反转密度与节奏水分）",
                 "4. 连贯性视角（人物认知与伏笔回收）。给出具体可执行的修改问题单（编号、所在集数、问题说明、修改建议）。",
+                canon, review.memory,
                 `\n【自动校验报告】：\n${valSummary}`,
                 `\n【剧本正文】：\n${script}`,
             ].join("\n");
@@ -578,7 +650,8 @@ export async function runGateStep(
             reports.push(`## 第 ${i+1}–${end} 集\n${result}`);
             i = end;
         }
-        const content = reports.join("\n\n");
+        const overview = await checkpoint(["全剧终审，核对主线、人物弧光、伏笔回收与结局兑现，列出证据和集号。", project.direction, canon, review.memory, ...reports].join("\n"));
+        const content = ["# 全剧终审", overview, ...reports].join("\n\n");
         await store.writeProjectFile(projectId, "05-审稿与会诊记录.md", `${content}\n`);
         const updated = await markGateExecution(store, projectId, gate);
         return { gate, outputFile: "05-审稿与会诊记录.md", summary: "已完成四视角多维会诊并落盘问题单", project: updated };
@@ -676,7 +749,7 @@ export async function runGateStep(
                 "每个分镜必须严格以如下二级标题开头，且编号从 1 开始递增：",
                 `## 分镜 1（第${ep.epNum}集 · ${shotDuration}秒）`,
                 "每个分镜正文包含：视觉风格、出场资产（如 @角色_主角.png、@场景_主场景.png）、景别与运镜、画面动作流程、台词与音效。",
-                `\n【第 ${ep.epNum} 集剧本】：\n${ep.text.slice(0, 4000)}`,
+                `\n【第 ${ep.epNum} 集剧本】：\n${ep.text}`,
             ].join("\n");
             const raw = await checkpoint(prompt, text => {
                 const bodies = text.split(/^##\s*分镜\s*\d+[^\n]*/gm).slice(1);
@@ -715,13 +788,7 @@ export async function runGateStep(
         const script = await readIfExists(store, projectId, "04-剧本正文/剧本正文.md");
         const episodes = splitScriptIntoEpisodes(script);
         if (storyboardMd.trim() || project.d3ShotDuration) {
-            const duration = project.d3ShotDuration ?? storyboardSections[0]?.duration;
-            const perEpisode = seconds / (duration ?? 15);
-            if (!duration || storyboardSections.length !== episodes.length * perEpisode ||
-                storyboardSections.some((section, i) => !section.body || section.index !== i + 1 ||
-                    section.duration !== duration || section.epNum !== episodes[Math.floor(i / perEpisode)].epNum)) {
-                throw new DramaGateError("INVALID_STORYBOARD", "文字分镜表的镜号、集数、时长或正文不完整，请检查 G7B 产物", 422);
-            }
+            verifyStoryboard(project, storyboardSections, episodes);
         }
         const useModel = Boolean(options.model?.groupId && options.model.model && options.model.scriptId);
         if (!useModel) {
