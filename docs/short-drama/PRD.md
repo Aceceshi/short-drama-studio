@@ -9,3 +9,12 @@ Keep the local CLI workbench on codex/short-drama-baseline. The separate Go and 
 5. Verify with an isolated project before release.
 
 The first increment covers G8 packaging and text calls. Package validation alone cannot certify finished media.
+
+## Approved delivery order
+
+1. Check both project modes and protect edits through navigation, saves and reloads.
+2. Review extracted characters, locations and props per project. Keep looks distinct and show affected shots before changes.
+3. Link shots and canvas both ways. Preserve track isolation, custom work and history on reimport.
+4. Scope assistant edits to project, stage and episode. Preview candidates, require adoption and keep spend approval separate.
+5. Verify original, adaptation and long-form scenarios offline. Record real-model quality separately with explicit spending approval.
+6. Check desktop handoff, locking and recovery before release. Keep publication and human acceptance pending until confirmed.

@@ -32,7 +32,10 @@ export function StageEditor({ gate, text, change, readOnly, direction, choose, w
     return <>
         {(gate === "G2" || gate === "G3") && <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs">
             <strong>{gate === "G2" ? "剧情方向" : "分集故事卡"}</strong>
-            {structured ? <button className={btn} onClick={() => setRaw(!raw)}>
+            {structured ? <button className={btn} onClick={() => {
+                setEditing(undefined);
+                setRaw(!raw);
+            }}>
                 {raw ? "切回卡片" : "查看与编辑原文"}
             </button> : <span className="text-muted-foreground">未匹配分段标题，显示完整原文</span>}
             {gate === "G2" && choose && ["方向 A", "方向 B"].map(label =>
@@ -77,7 +80,8 @@ export function StageEditor({ gate, text, change, readOnly, direction, choose, w
                                 return;
                             }
                             setDraft(body);
-                            change(text.slice(0, card.start) + title + "\n" + body.trimEnd() + text.slice(card.end));
+                            const newline = card.raw.includes("\r\n") ? "\r\n" : "\n";
+                            change(text.slice(0, card.start) + title + newline + body.trimEnd().replace(/\r?\n/g, newline) + text.slice(card.end));
                         }} /> :
                         <div className="whitespace-pre-wrap break-words leading-7 text-muted-foreground">
                             {card.body.replace(/^[^\n]*\n?/, "")}

@@ -64,6 +64,20 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         [story, setStory] = useState(true);
     const [left, setLeft] = useState(() => window.innerWidth >= 900),
         [right, setRight] = useState(() => window.innerWidth >= 1150);
+    useEffect(() => {
+        const directory = window.matchMedia("(min-width: 900px)");
+        const tools = window.matchMedia("(min-width: 1150px)");
+        const collapse = () => {
+            if (!directory.matches) setLeft(false);
+            if (!tools.matches) setRight(false);
+        };
+        directory.addEventListener("change", collapse);
+        tools.addEventListener("change", collapse);
+        return () => {
+            directory.removeEventListener("change", collapse);
+            tools.removeEventListener("change", collapse);
+        };
+    }, []);
     const [query, setQuery] = useState(""),
         [filter, setFilter] = useState("");
     const [tab, setTab] = useState<(typeof tabs)[number]>("AI 编剧");

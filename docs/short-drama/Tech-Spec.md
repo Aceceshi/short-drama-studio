@@ -54,3 +54,7 @@ The writing workflow owns configurable episode counts and batches. Canon owns th
 
 - Sync the selected D3 track (`d3Track`) between the project page and `/api/drama/projects/:id/d3/track`, and load track-specific lens packs when opening the D3 canvas (with legacy flat-layout fallback).
 - Display `project.mediaAssets` versions and placeholder/real media status inside the G8 panel, and provide direct header navigation from the drama project page to Agent creation (`/create`) and personal assets (`/assets`).
+
+## Integration checks
+
+Use disposable CLI roots and mock inputs. Check navigation at desktop and phone widths, restored episode and unsaved edits. Reuse project files, shot pack references, storage adapters and existing rewrite jobs. Match assets by file identity, never ordinal position. For each track verify the shot references, destinations and preserved media after reimport. Never silently switch project, overwrite an edited draft or dispatch generation during review. Record unverified scenarios in pending-test or todo.
