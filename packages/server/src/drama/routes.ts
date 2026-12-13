@@ -8,6 +8,7 @@ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
 import { desk } from "./desk.js";
+import { requireD3Spend } from "./spend.js";
 import { exclusive, control } from "./drama-tasks.js";
 import { isScript, checkBase } from "./revisions.js";
 import { digest, checkpoints, readBook } from "./writing.js";
@@ -394,6 +395,29 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 files,
                 summary: { genre, logline, hooks, characters },
             });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/assets/suggest",
+        handleRoute(async (req, res) => {
+            const { track, asset, instruction, model } = req.body ?? {};
+            const rows: unknown = [asset];
+            if (!validReferences(rows) || typeof instruction !== "string" || !instruction.trim() ||
+                ![model?.groupId, model?.model, model?.scriptId].every(v => typeof v === "string" && v.trim())) {
+                throw new DramaGateError("INVALID_SUGGESTION", "请核对资产、改写要求和模型", 400);
+            }
+            const project = await store.getProject(String(req.params.id));
+            if (track !== (project.d3Track ?? "J")) throw new DramaGateError("TRACK_CHANGED", "制作轨道已切换", 409);
+            if (!options?.storage) throw new DramaGateError("MODEL_REQUIRED", "文本模型不可用", 400);
+            await requireD3Spend(store, project.id);
+            const prompt = (await callHostTextModel(options.storage, model, [
+                "按要求调整一项短剧参考图设定。保持角色身份、场景与道具连续性，只返回新的设定提示词。",
+                project.name, project.genre, project.logline, "制作轨道 " + track,
+                rows[0].file, rows[0].prompt, instruction,
+            ].join("\n"))).trim();
+            if (!prompt) throw new DramaGateError("EMPTY_SUGGESTION", "没有返回设定提示词", 422);
+            res.json({ prompt });
         }),
     );
 

@@ -166,6 +166,10 @@ export async function desk(
         sourceFor(source, card ?? "", notes),
         "正典与伏笔台账",
         canon,
+        "当前阶段 " + project.activeGate + " · 本集参考资产（仅用于连续性核对）",
+        ...((project.references?.[project.d3Track ?? "J"] ?? [])
+            .filter(row => row.match && (ep?.body.includes(row.match) || card?.includes(row.match)))
+            .map(row => row.file + "：" + row.prompt)),
         "批次人物状态、身份关系、认知边界、时间线、场景道具归属和回收要求（可能滞后，以正文及正典为准；勿泄露未来信息）",
         memory,
         "前集（开头承接其结尾）",

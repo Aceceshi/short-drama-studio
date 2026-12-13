@@ -982,7 +982,7 @@ export default function DramaProjectPage() {
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden bg-background">
-            {review && <AssetReview data={review} project={project} track={d3Track} close={() => setReview(undefined)}
+            {review && <AssetReview data={review} project={project} model={selectedModel} track={d3Track} close={() => setReview(undefined)}
                 saved={updated => {
                     setProject(updated);
                     setReview(undefined);

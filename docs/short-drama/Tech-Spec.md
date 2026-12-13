@@ -66,3 +66,7 @@ POST /api/drama/projects/:id/d3/assets accepts { track, base, assets }. Track is
 ### Canvas binding contract
 
 POST /api/drama/projects/:id/d3/canvas accepts { canvasId, track, previous } where previous is the bound ID or null. Bind only a saved canvas with matching project and track metadata. Keep one active ID per track and enforce spend consent on both. Resolve existing single bindings by inspecting the saved script node. Reimport after confirmation creates a separate canvas. A stale binding request must leave the old work intact. Navigate using the original pack path even after local shot moves.
+
+### Assistant review contract
+
+POST /api/drama/projects/:id/d3/assets/suggest accepts {track, asset, instruction, model}. Validate one row and current track, check project consent immediately before dispatch, and return {prompt} without mutation. Apply only to the dialog draft until explicit save. Storyboard generation must keep operations pending until adoption and reject stale revisions. Script generation uses the selected episode and range, with reference context and affected shots shown for review. No generation on navigation or adoption.

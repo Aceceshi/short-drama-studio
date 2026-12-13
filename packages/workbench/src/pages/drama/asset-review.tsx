@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { validReferences, type DramaReference } from "@infinite-canvas/shared/drama";
 import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
-import { saveReferences, type DramaProjectState, type DramaTrack } from "./api";
+import { saveReferences, type AvailableTextModel, type DramaProjectState, type DramaTrack } from "./api";
+import { post } from "./use-script";
 
 export interface ReferenceReview {
     rows: DramaReference[];
@@ -42,7 +43,8 @@ export function referencesShot(row: DramaReference, shot: ReferenceReview["shots
     return shot.files.has(row.file) || Boolean(row.match && (shot.text.includes(row.match) || shot.episode.includes(row.match)));
 }
 
-export function AssetReview({ data, project, track, close, saved }: {
+export function AssetReview({ data, project, model, track, close, saved }: {
+    model?: AvailableTextModel;
     data: ReferenceReview;
     project: DramaProjectState;
     track: DramaTrack;
@@ -52,6 +54,20 @@ export function AssetReview({ data, project, track, close, saved }: {
     const [rows, setRows] = useState(data.rows);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
+    const [instruction, setInstruction] = useState("");
+    const [proposal, setProposal] = useState<{ row: DramaReference; prompt: string }>();
+    const suggest = async (row: DramaReference) => {
+        setBusy(true);
+        setError("");
+        try {
+            const { prompt } = await post<{ prompt: string }>(project.id, { asset: row, track, instruction, model }, "d3/assets/suggest");
+            setProposal({ row, prompt });
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "改写失败");
+        } finally {
+            setBusy(false);
+        }
+    };
     const save = async () => {
         setBusy(true);
         try {
@@ -64,7 +80,10 @@ export function AssetReview({ data, project, track, close, saved }: {
     return <CanvasDialog open title={"项目参考资产 · 轨道 " + track} width={650} onClose={() => {
         if (!busy && (rows === data.rows || window.confirm("放弃本次资产修改？"))) close();
     }}>
-        <fieldset disabled={busy} className="space-y-3 text-sm">
+        <fieldset disabled={busy} className="space-y-3 text-sm" onChange={() => setProposal(undefined)}>
+            <input aria-label="资产改写要求" className="w-full rounded border bg-background p-2" value={instruction}
+                placeholder="例如保留五官，改为雨夜造型" onChange={e => setInstruction(e.target.value)} />
+            <p>{!project.d3SpendAuthorized ? "AI 改写需开启 D3 消费授权" : model ? model.channelName + " · " + model.model : "请先配置文本模型"}</p>
             <p>按文件名区分造型。关键词匹配整集正文或镜头提示词，留空时仅按镜头包引用。保存后需重新导入才会更新画布。</p>
             <div className="flex flex-wrap gap-2">
                 {data.suggestions.filter(s => !rows.some(row => row.file === s.file)).map(s =>
@@ -84,6 +103,13 @@ export function AssetReview({ data, project, track, close, saved }: {
                     </div>
                     <textarea className="w-full rounded border bg-background p-2" aria-label="设定提示词" placeholder="设定提示词"
                         value={row.prompt} onChange={e => edit({ prompt: e.target.value })} />
+                    <button className="text-xs underline disabled:opacity-50"
+                        disabled={!model || !project.d3SpendAuthorized || !instruction.trim() || !validReferences([row])}
+                        onClick={() => void suggest(row)}>AI 改写此项 · 1 次调用</button>
+                    {proposal?.row === row && <div className="space-y-2 rounded bg-muted p-2">
+                        <p className="whitespace-pre-wrap break-words">{proposal.prompt}</p>
+                        <button onClick={() => { edit({ prompt: proposal.prompt }); setProposal(undefined); }}>采用到草稿</button>
+                    </div>}
                     <p className="text-xs text-muted-foreground">{media && media.currentVersion + (media.isPlaceholder ? " 占位 · " : " · ")}
                         影响范围 · {data.shots.filter(s => referencesShot(row, s)).map(s => s.name).join("、") || "暂无匹配镜头"}</p>
                 </div>;

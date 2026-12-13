@@ -22,6 +22,7 @@ export function StoryboardControls({ ctx, config, prompt }: Props) {
     const [version, setVersion] = useState(-1);
     const [deleting, setDeleting] = useState("");
     const [error, setError] = useState("");
+    const [preview, setPreview] = useState<{ ops: CanvasDocumentOp[]; revision: typeof graph.revision }>();
     const single = ctx.node.metadata?.dramaRole === "storyboard-prompt";
     const script = graph.nodes.find(n => n.metadata?.dramaRole === "episode-script" &&
         (single ? n.metadata.dramaEpisode === ctx.node.metadata?.dramaEpisode &&
@@ -44,7 +45,7 @@ export function StoryboardControls({ ctx, config, prompt }: Props) {
         setDeleting("");
         setError("");
     };
-    const apply = async (make: () => CanvasDocumentOp[] | Promise<CanvasDocumentOp[]>, message: string, next?: string) => {
+    const apply = async (make: () => CanvasDocumentOp[] | Promise<CanvasDocumentOp[]>, message: string, next?: string, review = false) => {
         if (busy) return;
         setBusy(true);
         setError("");
@@ -52,8 +53,12 @@ export function StoryboardControls({ ctx, config, prompt }: Props) {
             const ops = await make();
             const current = ctx.getSnapshot();
             if (current.revision !== graph.revision) throw new Error("画布已更新，为保留新内容，本次未写入。请核对后重试。");
-            ops.push({ type: "update_node", id: script.id, metadata: { dramaManaged: true } });
-            await ctx.transact(ops);
+            if (review) {
+                setPreview({ ops, revision: graph.revision });
+                return;
+            }
+            await ctx.transact([...ops, { type: "update_node", id: script.id, metadata: { dramaManaged: true } }]);
+            setPreview(undefined);
             choose(next ?? focus);
             toast.success(message, workbenchMessageOptions.success);
         } catch (err) {
@@ -68,7 +73,7 @@ export function StoryboardControls({ ctx, config, prompt }: Props) {
     };
     const rebuild = (items: ReadonlyCanvasNode[]) => {
         if (!items.length) return;
-        void apply(() => rebuildStoryboard(ctx, config, script, shots, items, prompt), `已重推 ${items.length} 条分镜`);
+        void apply(() => rebuildStoryboard(ctx, config, script, shots, items, prompt), "", undefined, true);
     };
     const order = (action: Parameters<typeof changeOrder>[3], at = index) => {
         try {
@@ -152,6 +157,21 @@ export function StoryboardControls({ ctx, config, prompt }: Props) {
                 </div>
                 <p className="text-xs opacity-65">锁定后将跳过重推。恢复会保留当前版本。新增与排序会同步调整视频节点位置，不生成视频。</p>
             </div>
+        </CanvasDialog>
+        <CanvasDialog open={!!preview} title="核对分镜候选" width={820} onClose={() => !busy && setPreview(undefined)}>
+            {preview && <div className="space-y-3 text-sm">
+                {preview.ops.map(op => op.type === "update_node" && <section key={op.id}>
+                    <h3>{shots.find(n => n.id === op.id)?.title}</h3>
+                    <div className="grid gap-3 whitespace-pre-wrap break-words rounded border p-3 md:grid-cols-2">
+                        <p className="opacity-70">原稿{"\n"}{shots.find(n => n.id === op.id)?.metadata?.content}</p>
+                        <p>候选{"\n"}{op.metadata?.content}</p>
+                    </div>
+                </section>)}
+                {preview.revision !== graph.revision && <p>画布已更新，请重新生成候选。</p>}
+                <Button disabled={busy || preview.revision !== graph.revision}
+                    onClick={() => void apply(() => preview.ops, "已采用分镜候选")}>采用 {preview.ops.length} 条分镜</Button>
+                <Button variant="ghost" disabled={busy} onClick={() => setPreview(undefined)}>放弃</Button>
+            </div>}
         </CanvasDialog>
     </>;
 }

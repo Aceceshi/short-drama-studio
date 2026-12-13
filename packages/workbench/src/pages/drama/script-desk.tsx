@@ -2,7 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { StudioNav } from "./studio-nav";
 import type { GateId } from "./api";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { inspectScript, replaceEpisode, scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
+import { episodeNumber, inspectScript, replaceEpisode, scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
 import type { AvailableTextModel } from "./api";
 import { useScript, message, post, type Desk, type Version } from "./use-script";
 import { useRewrites, type Candidate, type Work } from "./use-rewrites";
@@ -169,6 +169,14 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const readOnly = project.upstreamReadOnly || Object.values(project.gates).some((g) => g.status === "ESCALATED");
     const canGenerate = !blocked && !readOnly && !locked && !!model;
     const current = jobs.pending[0];
+    const requested = [...new Set(Array.from(instruction.matchAll(/第\s*([〇零一二三四五六七八九十百千万两\d]+)\s*集/g), m => {
+        try { return episodeNumber(m[1]); } catch { return 0; }
+    }))];
+    const track = project.d3Track ?? "J";
+    const assets = (project.references?.[track] ?? []).filter(row =>
+        row.match && (ep?.body.includes(row.match) || card?.body.includes(row.match)));
+    const duration = project.d3ShotDuration;
+    const perEpisode = duration && (project.tier === "2min" ? 120 : 60) / duration;
     function leave(action: () => void) {
         if (dirty || busy) return;
         if ((jobs.candidates.length || jobs.pending.length) &&
@@ -791,6 +799,14 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                 <textarea aria-label="创作要求" className={field + " min-h-28 w-full"}
                                     value={instruction} onChange={e => setInstruction(e.target.value)}
                                     placeholder="补充要求，例如加强反击，但保留身份悬念" />
+                                <div className="space-y-2 rounded border p-2">
+                                    <p>{project.name} · {project.activeGate} · 仅修改第 {no} 集{range ? "选区" : ""}</p>
+                                    {requested.filter(n => n !== no).map(n => numbers.includes(n)
+                                        ? <button key={n} className={btn} disabled={blocked} onClick={() => go(n)}>切到要求中提到的第 {n} 集</button>
+                                        : <p key={n}>要求中的集号不在当前项目内，请核对。</p>)}
+                                    {assets.length > 0 && <p className="break-all">关联设定 · {assets.map(a => a.file).join("、")}</p>}
+                                    {perEpisode && <p>采用后需复核轨道 {track} 的源镜头 {(no - 1) * perEpisode + 1}–{no * perEpisode}。画布不会自动改写。</p>}
+                                </div>
                                 <button className={primary + " w-full"}
                                     disabled={!canGenerate || (!ep && !card) || (command === "自定义" && !instruction.trim())}
                                     onClick={() => {
