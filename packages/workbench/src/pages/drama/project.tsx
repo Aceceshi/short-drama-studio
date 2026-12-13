@@ -1,3 +1,4 @@
+import { lastStage, rememberStage, StudioNav } from "./studio-nav";
 import { ScriptDesk } from "./script-desk";
 import { GenerationControl } from "./generation-control";
 import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
@@ -243,6 +244,9 @@ export default function DramaProjectPage() {
     const [project, setProject] = useState<DramaProjectState | null>(null);
     const [files, setFiles] = useState<DramaProjectFileItem[]>([]);
     const [deskOpen, setDeskOpen] = useState(false);
+    const [advanced, setAdvanced] = useState(false);
+    const [events, setEvents] = useState<string[]>([]);
+    const [logOpen, setLogOpen] = useState(false);
     const [selectedGate, setSelectedGate] = useState<GateId>("G1");
     const [episodeCount, setEpisodeCount] = useState("10");
     const [selectedFile, setSelectedFile] = useState<string>("");
@@ -269,6 +273,9 @@ export default function DramaProjectPage() {
     const [extracting, setExtracting] = useState(false);
     const [openingCanvas, setOpeningCanvas] = useState(false);
     const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+    useEffect(() => {
+        if (message) setEvents(prev => [...prev, new Date().toLocaleTimeString() + " · " + message.text]);
+    }, [message]);
 
     const [showRecycleBox, setShowRecycleBox] = useState(false);
     const [recycleReason, setRecycleReason] = useState("");
@@ -327,7 +334,7 @@ export default function DramaProjectPage() {
         [openFile],
     );
 
-    const loadProject = useCallback(async () => {
+    const loadProject = useCallback(async (requested?: GateId) => {
         if (!projectId) return;
         setLoading(true);
         try {
@@ -336,11 +343,14 @@ export default function DramaProjectPage() {
             setFiles(res.files);
             setDirection(res.project.direction ?? "");
             setEpisodeCount(String(res.project.episodeCount ?? 10));
-            setSelectedGate(res.project.activeGate);
-            setRecycleTarget(res.project.activeGate);
+            const target = requested ?? lastStage(res.project);
+            setSelectedGate(target);
+            setRecycleTarget(target);
+            setDeskOpen(!requested && target === "G4");
+            rememberStage(projectId, target);
             if (res.project.d3Track) setD3Track(res.project.d3Track);
             if (res.project.d3ShotDuration === 15 || res.project.d3ShotDuration === 30) setD3ShotDuration(res.project.d3ShotDuration);
-            focusGateFile(res.project.activeGate, res.files, res.project.d3Track ?? "J");
+            focusGateFile(target, res.files, res.project.d3Track ?? "J");
         } catch (err) {
             setMessage({ type: "err", text: err instanceof Error ? err.message : "加载项目失败" });
         } finally {
@@ -371,6 +381,8 @@ export default function DramaProjectPage() {
 
     const handleSelectGate = (gid: GateId) => {
         if (blocked()) return;
+        rememberStage(projectId, gid);
+        setDeskOpen(!advanced && gid === "G4");
         setSelectedGate(gid);
         setRecycleTarget(gid);
         setShowRecycleBox(false);
@@ -557,6 +569,8 @@ export default function DramaProjectPage() {
             });
             setProject(res.project);
             setFiles(res.files);
+            rememberStage(projectId, res.project.activeGate);
+            setDeskOpen(!advanced && res.project.activeGate === "G4");
             setSelectedGate(res.project.activeGate);
             setRecycleTarget(res.project.activeGate);
             setRecycleReason("");
@@ -936,11 +950,17 @@ export default function DramaProjectPage() {
     );
 
     if (deskOpen && project) {
-        return <ScriptDesk key={projectId} id={projectId} models={textModels} model={selectedModel} select={setSelectedModelKey}
-            close={() => { setDeskOpen(false); void loadProject(); }} />;
+        const leave = (gate: GateId, details = false) => {
+            setAdvanced(details);
+            setDeskOpen(false);
+            setMessage(null);
+            void loadProject(gate);
+        };
+        return <ScriptDesk key={projectId} id={projectId} models={textModels} model={selectedModel}
+            select={setSelectedModelKey} close={() => leave("G4", true)} visit={leave} />;
     }
 
-    if (loading && !project) {
+    if (loading) {
         return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">正在载入工作台...</div>;
     }
 
@@ -985,16 +1005,11 @@ export default function DramaProjectPage() {
                             <ArrowLeft className="h-3.5 w-3.5" />
                             <span>大厅</span>
                         </button>
-                        <button className="rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50"
-                            disabled={working || dirty} onClick={() => setDeskOpen(true)}>编剧工作台</button>
-                        <button
-                            type="button"
-                            onClick={() => !blocked() && navigate("/create")}
-                            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                        >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            <span>Agent 创作</span>
-                        </button>
+                        <button className="rounded-md border px-3 py-1 text-xs hover:bg-accent"
+                            disabled={working || dirty} onClick={() => {
+                                if (advanced && selectedGate === "G4") setDeskOpen(true);
+                                setAdvanced(!advanced);
+                            }}>{advanced ? "返回工作台" : "高级流程"}</button>
                         <button
                             type="button"
                             onClick={() => !blocked() && navigate("/assets")}
@@ -1046,6 +1061,8 @@ export default function DramaProjectPage() {
                     )}
                 </div>
 
+                {!advanced ? <StudioNav project={project} disabled={working || dirty}
+                    selected={selectedGate} visit={handleSelectGate} /> : (
                 <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-10">
                     {GATE_ORDER.map((gid) => {
                         const rec = project.gates[gid];
@@ -1072,6 +1089,17 @@ export default function DramaProjectPage() {
                         );
                     })}
                 </div>
+                )}
+                {!advanced && (["G1", "G1A", "G7B", "G8"] as GateId[]).includes(selectedGate) && (
+                    <div className="flex gap-2 text-xs">
+                        {GATE_ORDER.filter(g => (selectedGate.startsWith("G1") ? g.startsWith("G1") : g === "G7B" || g === "G8")
+                            && project.gates[g].status !== "SKIPPED").map(g =>
+                            <button key={g} disabled={working || dirty} onClick={() => handleSelectGate(g)}
+                                className={"rounded px-3 py-1 " + (g === selectedGate ? "bg-primary text-primary-foreground" : "hover:bg-accent")}>
+                                {project.gates[g].label}
+                            </button>)}
+                    </div>
+                )}
 
                 {message && (
                     <div
@@ -1092,10 +1120,10 @@ export default function DramaProjectPage() {
             </div>
 
             {/* 三栏工作区：左目录树 / 中 Markdown 单正本 / 右当前步骤专属操作 */}
-            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_1fr_380px]">
+            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-auto max-lg:auto-rows-[minmax(16rem,60vh)] lg:grid-cols-[208px_minmax(0,1fr)_336px]">
                 <aside className="flex min-h-0 flex-col border-r border-border bg-card/30">
                     <div className="border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground">
-                        项目单正本 ({files.length})
+                        {advanced ? "项目单正本" : "项目资料与交付文件"} ({files.length})
                     </div>
                     <div className="flex-1 overflow-y-auto p-2">
                         {files.map((item) => (
@@ -1625,7 +1653,15 @@ export default function DramaProjectPage() {
                     )}
                 </aside>
             </div>
-
+            <footer className="shrink-0 border-t bg-card px-4 py-2 text-xs">
+                <div className="flex items-center justify-between">
+                    <span role="status">{working ? "正在处理 · " + stepConfig.button : dirty ? "文件尚未保存" : "暂无运行任务"}</span>
+                    <button aria-expanded={logOpen} onClick={() => setLogOpen(!logOpen)}>本次任务日志 ({events.length})</button>
+                </div>
+                {logOpen && <div className="max-h-32 overflow-auto">
+                    {events.length ? events.map((line, i) => <p key={i}>{line}</p>) : "暂无记录"}
+                </div>}
+            </footer>
             {/* 完整校验报告放大弹窗 */}
             {reportModalOpen && project.lastValidation && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">

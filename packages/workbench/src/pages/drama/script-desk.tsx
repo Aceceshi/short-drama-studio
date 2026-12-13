@@ -1,3 +1,5 @@
+import { StudioNav } from "./studio-nav";
+import type { GateId } from "./api";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { inspectScript, replaceEpisode, scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
 import type { AvailableTextModel } from "./api";
@@ -22,6 +24,7 @@ const tabs = ["体检", "审稿", "数据", "历史"] as const;
 type Props = {
     id: string;
     close: () => void;
+    visit: (gate: GateId) => void;
     models: AvailableTextModel[];
     model?: AvailableTextModel;
     select: (key: string) => void;
@@ -44,15 +47,17 @@ function batchNumber(total: number, no: number) {
     return "尚未分批";
 }
 
-export function ScriptDesk({ id, close, models, model, select }: Props) {
+export function ScriptDesk({ id, close, models, model, select, visit }: Props) {
     const doc = useScript(id),
         { data, text, dirty, saving, setError } = doc;
     const jobs = useRewrites(data, model, setError);
-    const [no, setNo] = useState(1),
+    const [no, setNo] = useState(() => {
+        try { return Number(localStorage.getItem("drama:episode:" + id)) || 1; } catch { return 1; }
+    }),
         [full, setFull] = useState(false),
-        [story, setStory] = useState(false);
-    const [left, setLeft] = useState(true),
-        [right, setRight] = useState(true);
+        [story, setStory] = useState(true);
+    const [left, setLeft] = useState(() => window.innerWidth >= 900),
+        [right, setRight] = useState(() => window.innerWidth >= 1150);
     const [query, setQuery] = useState(""),
         [filter, setFilter] = useState("");
     const [tab, setTab] = useState<(typeof tabs)[number]>("体检");
@@ -111,6 +116,12 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
         area.scrollTop = Math.max(0, mirror.offsetHeight - area.clientHeight / 3);
         mirror.remove();
     }, [view, no, full, revision]);
+    useEffect(() => {
+        if (!data) return;
+        const count = data.project.episodeCount || cards.at(-1)?.no || report.at(-1)?.no;
+        if (count && no > count && !report.some(e => e.no === no)) setNo(1);
+        else try { localStorage.setItem("drama:episode:" + id, String(no)); } catch { /* 偏好不可写 */ }
+    }, [data, cards, report, id, no]);
     if (!data)
         return (
             <div className="m-auto space-x-3 text-sm">
@@ -290,7 +301,7 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
             <header className="space-y-2 border-b bg-card/50 px-4 py-3">
                 <div className="flex flex-wrap items-center gap-2">
                     <button className={btn} disabled={dirty || busy} onClick={close}>
-                        流程与文件
+                        高级流程
                     </button>
                     <strong className="max-w-60 truncate text-sm">{project.name}</strong>
                     <span>
@@ -322,6 +333,8 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
                         {doc.error ? "重试保存" : "立即保存"}
                     </button>
                 </div>
+                <StudioNav selected="G4" project={project} disabled={dirty || busy}
+                    visit={gate => { if (gate !== "G4") visit(gate); }} />
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
                     <span className="text-foreground">
                         已写 {done} / {total || "未定"} 集 · {percent(done, total)}
@@ -407,6 +420,12 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
             <div className="flex min-h-0 flex-1 overflow-x-auto">
                 {left && (
                     <aside className="flex w-52 shrink-0 flex-col border-r bg-muted/15">
+                        <div className="grid gap-1 border-b p-3">
+                            <strong>项目资料</strong>
+                            {(["G1", "G2", "G3", "G7"] as const).map(g =>
+                                <button key={g} disabled={dirty || busy} className="rounded p-1 text-left hover:bg-accent"
+                                    onClick={() => visit(g)}>{project.gates[g].label}</button>)}
+                        </div>
                         <div className="grid grid-cols-2 gap-1 p-2">
                             <input
                                 className={field}
@@ -492,6 +511,12 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
                     </aside>
                 )}
                 <main className="flex min-w-96 flex-1 flex-col">
+                    <div className="flex items-center justify-between gap-2 border-b bg-card px-4 py-3">
+                        <h2 className="truncate text-lg font-semibold">{full ? "全剧正文" : "第 " + no + " 集  " + (ep?.title || card?.title || "")}</h2>
+                        <button className={btn} onClick={() => { setLeft(!(left || right)); setRight(!(left || right)); }}>
+                            {left || right ? "专注写作" : "恢复侧栏"}
+                        </button>
+                    </div>
                     <nav className="flex flex-wrap items-center gap-1 border-b p-2">
                         <button className={btn} onClick={() => setLeft(!left)}>
                             {left ? "收起目录" : "分集目录"}
@@ -831,6 +856,10 @@ export function ScriptDesk({ id, close, models, model, select }: Props) {
                     </aside>
                 )}
             </div>
+            <footer className="flex shrink-0 items-center justify-between border-t bg-card px-4 py-2">
+                <span role="status">任务 · {currentStatus} {notice}</span>
+                <button className={btn} disabled={dirty || busy} onClick={close}>批量续写与正文校验</button>
+            </footer>
         </div>
     );
 }
