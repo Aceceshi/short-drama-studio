@@ -1,4 +1,4 @@
-import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
+import { d3TrackSubDir, validReferences, type DramaReference } from "@infinite-canvas/shared/drama";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { CanvasDocument } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -394,6 +394,28 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
                 files,
                 summary: { genre, logline, hooks, characters },
             });
+        }),
+    );
+
+    app.post(
+        "/api/drama/projects/:id/d3/assets",
+        handleRoute(async (req, res) => {
+            const { track, base, assets } = req.body ?? {};
+            if ((track !== "S" && track !== "J") || !validReferences(base) || !validReferences(assets)) {
+                throw new DramaGateError("INVALID_ASSETS", "请检查参考图文件名、重复项与提示词", 400);
+            }
+            const project = await store.getProject(String(req.params.id));
+            const key: DramaTrack = track;
+            const current = project.references?.[key] ?? [];
+            if (current.length !== base.length || current.some((row, i) =>
+                row.file !== base[i].file || row.prompt !== base[i].prompt || row.match !== base[i].match)) {
+                throw new DramaGateError("STALE_ASSETS", "资产已变动，请刷新后重新核对", 409);
+            }
+            project.references ??= {};
+            project.references[key] = assets.map(({ file, prompt, match }: DramaReference) => ({ file, prompt, match }));
+            project.updatedAt = new Date().toISOString();
+            await store.saveProject(project);
+            res.json({ ok: true, project });
         }),
     );
 

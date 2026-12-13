@@ -16,3 +16,23 @@ export function firstPromptPath(files: readonly { path: string }[], track: "S" |
         }
     }
 }
+
+export interface DramaReference {
+    file: string;
+    prompt: string;
+    match: string;
+}
+
+export function validReferences(value: unknown): value is DramaReference[] {
+    if (!Array.isArray(value)) return false;
+    const files = new Set<string>();
+    for (const row of value) {
+        if (!row || typeof row !== "object" || typeof row.file !== "string" ||
+            !/^[^\\/:：@\s]+\.(png|webp|jpe?g)$/iu.test(row.file) ||
+            typeof row.prompt !== "string" || !row.prompt.trim() ||
+            typeof row.match !== "string" || row.match !== row.match.trim() ||
+            files.has(row.file)) return false;
+        files.add(row.file);
+    }
+    return true;
+}

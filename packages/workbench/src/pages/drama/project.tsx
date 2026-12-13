@@ -1,3 +1,4 @@
+import { AssetReview, collectReferences, referencesShot, type ReferenceReview } from "./asset-review";
 import { StageEditor } from "./stage-editor";
 import { lastStage, rememberStage, StudioNav } from "./studio-nav";
 import { ScriptDesk } from "./script-desk";
@@ -274,6 +275,7 @@ export default function DramaProjectPage() {
     const [runningGateStep, setRunningGateStep] = useState(false);
     const [autofixing, setAutofixing] = useState(false);
     const [extracting, setExtracting] = useState(false);
+    const [review, setReview] = useState<ReferenceReview>();
     const [openingCanvas, setOpeningCanvas] = useState(false);
     const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
     useEffect(() => {
@@ -648,7 +650,7 @@ export default function DramaProjectPage() {
         allChecklistDone;
 
     const [conflict, setConflict] = useState<{ id: string; source: string } | null>(null);
-    const handleOpenD3Canvas = useCallback(async (replace?: typeof conflict) => {
+    const handleOpenD3Canvas = useCallback(async (replace?: typeof conflict, reviewOnly = false) => {
         if (!project || openingCanvas) return;
         setOpeningCanvas(true);
         setMessage(null);
@@ -708,20 +710,12 @@ export default function DramaProjectPage() {
                 }
             }
 
-            // Extract unique @asset.png references across all lens packs for Column 1
-            const assetMap = new Map<string, string>();
-            for (const pack of loadedPacks) {
-                const refLines = pack.content.match(/^-\s*@([^\s：:]+)[：:]?(.*)$/gm) ?? [];
-                for (const line of refLines) {
-                    const m = line.match(/^-\s*@([^\s：:]+)[：:]?\s*(.*)$/);
-                    if (m && m[1] && !assetMap.has(m[1])) {
-                        assetMap.set(m[1], m[2]?.trim() || m[1]);
-                    }
-                }
-            }
-            if (assetMap.size === 0) {
-                assetMap.set("角色_主角.png", "主角形象参考");
-                assetMap.set("场景_主场景.png", "主场景空间参考");
+            const duration = loadedPacks[0].packName.endsWith("-30秒") ? 30 : 15;
+            const packsPerEp = (project.tier === "2min" ? 120 : 60) / duration;
+            const assets = collectReferences(loadedPacks, episodeScriptMap, packsPerEp, project.references?.[d3Track]);
+            if (reviewOnly) {
+                setReview(assets);
+                return;
             }
 
             const canvasTitle = `【短剧】${project.name} · D3-4`;
@@ -730,7 +724,7 @@ export default function DramaProjectPage() {
             );
             if (project.d3CanvasId && !existing) throw new Error("关联画布未加载或已删除，请恢复后重试");
             const source = await sha256(new TextEncoder().encode(JSON.stringify([
-                d3Track, fullScript, loadedPacks.map(pack => [pack.packName, pack.digest]),
+                d3Track, fullScript, assets.rows, loadedPacks.map(pack => [pack.packName, pack.digest]),
             ])).buffer);
             if (existing?.nodes.some(n => n.metadata?.dramaManaged) &&
                 (replace?.id !== existing.id || replace.source !== source)) {
@@ -781,15 +775,10 @@ export default function DramaProjectPage() {
 
             const assetNodeIds: string[] = [];
             let assetIdx = 0;
-            for (const [assetFile, assetDesc] of assetMap.entries()) {
-                // Keep stable IDs for the first two default assets so previously generated images are preserved
-                const nodeId =
-                    assetFile === "角色_主角.png"
-                        ? "drama-asset-char-1"
-                        : assetFile === "场景_主场景.png"
-                          ? "drama-asset-scene-1"
-                          : `drama-asset-${assetIdx + 1}`;
-                const prev = existingById.get(nodeId);
+            for (const { file: assetFile, prompt: assetDesc } of assets.rows) {
+                const nodeId = "drama-asset-" + encodeURIComponent(assetFile);
+                const prev = existingById.get(nodeId) ?? existing?.nodes.find(n =>
+                    n.id.startsWith("drama-asset-") && n.title === "资产图：@" + assetFile);
                 assetNodeIds.push(nodeId);
                 nodes.push({
                     id: nodeId,
@@ -798,8 +787,9 @@ export default function DramaProjectPage() {
                     position: { x: COL_ASSET_X, y: TOP_Y + assetIdx * (ASSET_H + ASSET_GAP) },
                     width: prev?.width ?? ASSET_W,
                     height: prev?.height ?? ASSET_H,
-                    metadata: (prev?.metadata as Record<string, unknown>) ?? {
+                    metadata: {
                         status: "idle",
+                        ...prev?.metadata,
                         prompt: `【${assetDesc} / 9:16 竖屏设定图】${project.name}（${project.genre}）。${visualStyle}`,
                         size: "9:16",
                     },
@@ -810,8 +800,6 @@ export default function DramaProjectPage() {
             const connections: Array<{ id: string; fromNodeId: string; toNodeId: string }> = [];
             const createdScriptEpisodes = new Set<number>();
 
-            const duration = loadedPacks[0].packName.endsWith("-30秒") ? 30 : 15;
-            const packsPerEp = (project.tier === "2min" ? 120 : 60) / duration;
             loadedPacks.forEach((pack, index) => {
                 const epNum = Math.floor(index / packsPerEp) + 1;
                 const shotInEp = (index % packsPerEp) + 1;
@@ -893,6 +881,7 @@ export default function DramaProjectPage() {
                 });
 
                 for (let aIdx = 0; aIdx < assetNodeIds.length; aIdx += 1) {
+                    if (!referencesShot(assets.rows[aIdx], assets.shots[index])) continue;
                     connections.push({
                         id: `conn-asset-${aIdx + 1}-video-${index + 1}`,
                         fromNodeId: assetNodeIds[aIdx],
@@ -990,6 +979,12 @@ export default function DramaProjectPage() {
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+            {review && <AssetReview data={review} project={project} track={d3Track} close={() => setReview(undefined)}
+                saved={updated => {
+                    setProject(updated);
+                    setReview(undefined);
+                    setMessage({ type: "ok", text: "已保存参考资产，现有画布与镜头包未改动。" });
+                }} />}
             <CanvasDialog title="请确认分镜导入方式" open={!!conflict} onClose={() => setConflict(null)}>
                 <p className="text-sm">关联画布中有本地分镜改动，无法确认原始轨道和源文件与当前一致。重新导入会重建画布，覆盖分镜内容、顺序、锁定状态和历史版本。</p>
                 <div className="mt-4 flex justify-end gap-3 text-sm">
@@ -1057,6 +1052,9 @@ export default function DramaProjectPage() {
                                 {project.d3SpendAuthorized ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
                                 <span>{project.d3SpendAuthorized ? "D3 消费已授权" : "D3 消费已锁定"}</span>
                             </button>
+                            <button disabled={dirty || working || !project.gates.G8.validationPassed}
+                                className="rounded border px-3 py-1 text-xs disabled:opacity-50"
+                                onClick={() => void handleOpenD3Canvas(undefined, true)}>参考资产</button>
                             <button
                                 type="button"
                                 disabled={dirty || working || !project.gates.G8.validationPassed}

@@ -1,3 +1,5 @@
+import type { DramaReference } from "@infinite-canvas/shared/drama";
+
 export type DramaSourceMode = "original" | "novel" | "script" | "video";
 export type DramaTier = "1min" | "2min";
 export type GateId = "G1" | "G1A" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G7B" | "G8";
@@ -117,6 +119,7 @@ export interface DramaProjectState {
     d3SpendAuthorized: boolean;
     d3Track?: DramaTrack;
     d3ShotDuration?: 15 | 30;
+    references?: Partial<Record<DramaTrack, DramaReference[]>>;
     d3CanvasId?: string;
     mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;
@@ -339,5 +342,12 @@ export function setD3Track(projectId: string, track: "S" | "J") {
             method: "POST",
             body: JSON.stringify({ track }),
         },
+    );
+}
+
+export function saveReferences(project: DramaProjectState, track: DramaTrack, assets: DramaReference[]) {
+    return requestJson<{ ok: true; project: DramaProjectState }>(
+        `/api/drama/projects/${encodeURIComponent(project.id)}/d3/assets`,
+        { method: "POST", body: JSON.stringify({ track, base: project.references?.[track] ?? [], assets }) },
     );
 }

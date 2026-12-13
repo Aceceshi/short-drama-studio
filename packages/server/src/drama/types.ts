@@ -1,3 +1,5 @@
+import type { DramaReference } from "@infinite-canvas/shared/drama";
+
 export type DramaSourceMode = "original" | "novel" | "script" | "video";
 
 export type DramaTier = "1min" | "2min";
@@ -90,6 +92,7 @@ export interface DramaProjectState {
     d3SpendAuthorized: boolean;
     d3Track?: DramaTrack;
     d3ShotDuration?: DramaShotDuration;
+    references?: Partial<Record<DramaTrack, DramaReference[]>>;
     d3CanvasId?: string;
     mediaAssets?: DramaMediaAsset[];
     totalRecycleCount: number;

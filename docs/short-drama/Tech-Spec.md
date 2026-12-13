@@ -58,3 +58,7 @@ The writing workflow owns configurable episode counts and batches. Canon owns th
 ## Integration checks
 
 Use disposable CLI roots and mock inputs. Check navigation at desktop and phone widths, restored episode and unsaved edits. Reuse project files, shot pack references, storage adapters and existing rewrite jobs. Match assets by file identity, never ordinal position. For each track verify the shot references, destinations and preserved media after reimport. Never silently switch project, overwrite an edited draft or dispatch generation during review. Record unverified scenarios in pending-test or todo.
+
+### Project asset review contract
+
+POST /api/drama/projects/:id/d3/assets accepts { track, base, assets }. Track is S or J. Base is the last read list for this track, with [] on first use. Reject stale lists with HTTP 409 and invalid rows with 400. Each row identifies a reference file, a prompt, and an optional script match (character, location, prop or variant). File identifiers are labels only and never used for filesystem access. Return the saved project. Merge explicit shot references with confirmed script matches per episode. Display inferred impact before saving. Saving changes neither active packs nor the existing canvas.
