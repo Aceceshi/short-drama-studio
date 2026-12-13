@@ -70,3 +70,7 @@ POST /api/drama/projects/:id/d3/canvas accepts { canvasId, track, previous } whe
 ### Assistant review contract
 
 POST /api/drama/projects/:id/d3/assets/suggest accepts {track, asset, instruction, model}. Validate one row and current track, check project consent immediately before dispatch, and return {prompt} without mutation. Apply only to the dialog draft until explicit save. Storyboard generation must keep operations pending until adoption and reject stale revisions. Script generation uses the selected episode and range, with reference context and affected shots shown for review. No generation on navigation or adoption.
+
+### Shot regeneration
+
+Resolve each selected prompt through its own video input edges. Supply the connected reference names to the text model and retain the same references in the proposed Markdown. Do not invent default assets for an unlinked shot: its asset section states that no reference is connected and its shots carry no asset markers. Drop asset markers the model adds for references outside the connected set. Keep the asset section and the shot lines consistent after any length clamping. Reorder pair checks use the same video node lookup instead of node ID prefixes. Verify isolated shots with different linked props and both adoption and cancellation.

@@ -16,7 +16,22 @@ export async function rebuildStoryboard(
     const epNum = Number(scriptNode.metadata?.dramaEpisode) || 1;
     const packCount = downstreamPromptNodes.length;
     const duration = shotDuration(scriptNode, episodePrompts);
-    const selected = downstreamPromptNodes.map(shot => `第 ${episodePrompts.indexOf(shot) + 1} 镜：${shot.metadata?.content || "新增镜头，请衔接前后剧情"}`);
+    const graph = ctx.getSnapshot();
+    const references = downstreamPromptNodes.map(shot => {
+        const video = graph.connections.find(edge => edge.fromNodeId === shot.id &&
+            graph.nodes.some(node => node.id === edge.toNodeId && node.type === "video"));
+        const inputs = new Set(graph.connections.filter(edge => edge.toNodeId === video?.toNodeId).map(edge => edge.fromNodeId));
+        return graph.nodes.flatMap(node => {
+            if (!inputs.has(node.id) || !node.id.startsWith("drama-asset-")) return [];
+            const file = node.metadata?.dramaAssetFile ?? node.title?.split(/资产[图出]图：@/)[1];
+            return typeof file === "string" && file ? ["@" + file] : [];
+        });
+    });
+    const selected = downstreamPromptNodes.map((shot, index) =>
+        `第 ${episodePrompts.indexOf(shot) + 1} 镜：${shot.metadata?.content || "新增镜头，请衔接前后剧情"}\n本镜可引用：${references[index].join("、") || "无"}`);
+    // 模型按本集镜号顺序回包，这里先把选中镜头排成同一顺序再逐个取用。
+    const order = downstreamPromptNodes.map((_, index) => index)
+        .sort((a, b) => episodePrompts.indexOf(downstreamPromptNodes[a]) - episodePrompts.indexOf(downstreamPromptNodes[b]));
     const extraInstruction = prompt.trim();
     const aiPrompt = [
         packCount === episodePrompts.length
@@ -29,7 +44,7 @@ export async function rebuildStoryboard(
         "[",
         JSON.stringify({ visualStyle: "本段 9:16 竖屏电影视觉风格与布光描述", shots: buildTimeSlots(duration).map(slot => `${slot}画面描述`) }),
         "]",
-        "要求：每条镜头描述 40–150 字，画面具象可拍，且必须使用 `@角色_主角.png` 和 `@场景_主场景.png` 引用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
+        "要求：每条镜头描述 40–150 字，画面具象可拍，仅引用各镜可用资产，严禁出现 `### 景别`、`镜头目的：`、`Gate`、`TODO` 等字样。",
         `\n【剧本原文】：\n${scriptText.slice(0, 4500)}`,
     ].filter(Boolean).join("\n");
 
@@ -43,12 +58,13 @@ export async function rebuildStoryboard(
         throw new Error(`分镜模型未返回完整的 ${packCount} 个镜头包，请重试`);
     }
     const ops = downstreamPromptNodes.map((targetNode, index) => {
-        const pack = parsed[index] as { visualStyle?: unknown; shots?: unknown[] };
+        // 单个镜头重推时模型只回一个包，整集重推按镜号一一对应。
+        const pack = parsed[packCount === 1 ? 0 : order.indexOf(index)] as { visualStyle?: unknown; shots?: unknown[] };
         const shots = Array.isArray(pack?.shots) ? pack.shots.map(extractStoryboardShot) : [];
         if (shots.length !== 5 || shots.some(s => !s)) {
             throw new Error(`第 ${index + 1} 个镜头包未返回完整分镜（需 5 条），请重试`);
         }
-        const content = formatStoryboardMarkdown(track, duration, String(pack?.visualStyle ?? ""), shots);
+        const content = formatStoryboardMarkdown(track, duration, String(pack?.visualStyle ?? ""), shots, references[index]);
         return reviseShot(targetNode, content, "重推");
     });
     return ops;
@@ -78,27 +94,34 @@ function extractStoryboardShot(item: unknown): string {
     return "";
 }
 
-function formatStoryboardMarkdown(track: "S" | "J", duration: 15 | 30, visualStyle: string, shots: string[]): string {
+function formatStoryboardMarkdown(track: "S" | "J", duration: 15 | 30, visualStyle: string, shots: string[], references: string[]): string {
     const timeSlots = buildTimeSlots(duration);
     const cleanStyle = visualStyle.replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "").trim()
         || (track === "S" ? "9:16 竖屏电影写实，Seedance 2.0 导演轨运镜，冷暖主辅光层次清晰。" : "9:16 竖屏影视写实风格，冷暖对比布光，浅景深电影质感。");
+    const anchors = references.length
+        ? references.map(ref => "- " + ref + "：画布参考图")
+        : ["- 本镜未连线参考资产，不指定默认资产。"];
     const lines = track === "S"
-        ? ["# Seedance 2.0 导演轨提示词", "", "## 资产锚点", "- @角色_主角.png：主角形象锚点", "- @场景_主场景.png：主场景空间锚点", "", "## 画面基调与运镜", cleanStyle, "", `## 连续镜头指令（${duration}秒）`, ""]
-        : ["# 01｜资产引用", "- @角色_主角.png：主角形象参考", "- @场景_主场景.png：主场景空间参考", "", "# 02｜视觉风格", cleanStyle, "", "# 03｜禁止项", "禁止出现文字水印、画面畸变、多手指与光影闪烁。", "", "# 04｜分镜", `视频时长：${duration}秒`, ""];
+        ? ["# Seedance 2.0 导演轨提示词", "", "## 资产锚点", ...anchors, "", "## 画面基调与运镜", cleanStyle, "", `## 连续镜头指令（${duration}秒）`, ""]
+        : ["# 01｜资产引用", ...anchors, "", "# 02｜视觉风格", cleanStyle, "", "# 03｜禁止项", "禁止出现文字水印、画面畸变、多手指与光影闪烁。", "", "# 04｜分镜", `视频时长：${duration}秒`, ""];
     for (let i = 0; i < timeSlots.length; i += 1) {
         let shot = shots[i].replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "").trim();
         shot = shot.replace(/^\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?秒[：:]?\s*/, "");
+        shot = shot.replace(/@[^\s@，。；、：:,.;]+\.(?:png|webp|jpe?g)/giu, ref => (references.includes(ref) ? ref : ""));
+        shot = shot.replace(/\s{2,}/g, " ").replace(/^[\s，。；、：:,.;]+|[\s，、：:,;]+$/gu, "");
         if (!shot) throw new Error(`第 ${i + 1} 段缺少画面描述，请重试`);
         if (track === "S") {
-            if (!shot.includes("@角色_主角.png")) shot = `@角色_主角.png ${shot}`;
-            if (!shot.includes("@场景_主场景.png")) shot = `${shot} 场景参考 @场景_主场景.png。`;
-            lines.push(`${timeSlots[i]}：${shot}`);
+            lines.push(`${timeSlots[i]}：${anchor(shot, references)}`);
         } else {
-            if (!shot.includes("@角色_主角.png") && !shot.includes("@场景_主场景.png")) shot = `@场景_主场景.png 中，@角色_主角.png ${shot}`;
             if (shot.length > 420) shot = `${shot.slice(0, 415)}。`;
-            lines.push(`## ${timeSlots[i]}`);
-            lines.push(shot);
+            lines.push(`## ${timeSlots[i]}`, anchor(shot, references));
         }
     }
     return `${lines.join("\n")}\n`;
+}
+
+// 引用统一放在段首，逐段补齐模型漏写的连线资产。
+function anchor(shot: string, references: string[]) {
+    const missing = references.filter(ref => !shot.includes(ref));
+    return missing.length ? missing.join(" ") + " " + shot : shot;
 }

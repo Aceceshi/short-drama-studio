@@ -41,9 +41,10 @@ export function changeOrder(graph: CanvasSnapshot, script: Shot, index: number, 
     const ep = Number(script.metadata?.dramaEpisode);
     const ops: CanvasDocumentOp[] = [];
     const rows = shots.map(shot => {
-        const videos = graph.connections.filter(edge => edge.fromNodeId === shot.id && edge.toNodeId.startsWith("drama-d3-video-"));
-        const video = graph.nodes.find(n => n.id === videos[0]?.toNodeId && n.type === "video");
-        if (videos.length !== 1 || !video || graph.connections.some(edge => edge.toNodeId === video.id &&
+        const linked = graph.connections.find(edge => edge.fromNodeId === shot.id &&
+            graph.nodes.some(n => n.id === edge.toNodeId && n.type === "video"));
+        const video = graph.nodes.find(n => n.id === linked?.toNodeId && n.type === "video");
+        if (!video || graph.connections.some(edge => edge.toNodeId === video.id &&
             edge.fromNodeId !== shot.id && edge.fromNodeId.startsWith("drama-d3-prompt-"))) {
             throw new Error("请先检查本集分镜和视频节点的一对一连线。");
         }

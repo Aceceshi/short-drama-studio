@@ -799,6 +799,7 @@ export default function DramaProjectPage() {
                     metadata: {
                         status: "idle",
                         ...prev?.metadata,
+                        dramaAssetFile: assetFile,
                         prompt: `【${assetDesc} / 9:16 竖屏设定图】${project.name}（${project.genre}）。${visualStyle}`,
                         size: "9:16",
                     },
