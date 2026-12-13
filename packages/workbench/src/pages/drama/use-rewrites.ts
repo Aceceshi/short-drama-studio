@@ -80,6 +80,7 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                         action: w.audit ? "audit" : "generate",
                         base: data.base,
                     });
+                    if (stop.current) break;
                     if (w.audit) setAudits((old) => ({ ...old, [w.no]: { items: res.audit, base: data.base } }));
                     else {
                         const before = scriptIndex(data.text).find((e) => e.no === w.no)?.body ?? "";
