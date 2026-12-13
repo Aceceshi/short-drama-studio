@@ -246,20 +246,8 @@ function batchReport(report: unknown, index: number) {
 }
 
 function splitScriptIntoEpisodes(script: string): Array<{ epNum: number; text: string }> {
-    const matches = [...script.matchAll(/^#{0,3}\s*第\s*(\d+)\s*集[^\n]*$/gm)];
-    if (matches.length === 0) {
-        return [{ epNum: 1, text: script.trim() }];
-    }
-    const episodes: Array<{ epNum: number; text: string }> = [];
-    for (let i = 0; i < matches.length; i += 1) {
-        const start = matches[i].index ?? 0;
-        const end = i + 1 < matches.length ? (matches[i + 1].index ?? script.length) : script.length;
-        episodes.push({
-            epNum: Number(matches[i][1]) || i + 1,
-            text: script.slice(start, end).trim(),
-        });
-    }
-    return episodes;
+    const episodes = writingEpisodes(script);
+    return episodes.length ? episodes.map((text, i) => ({ epNum: i + 1, text: text.trim() })) : [{ epNum: 1, text: script.trim() }];
 }
 
 function verifyStoryboard(project: DramaProjectState, storyboardSections: ReturnType<typeof parseStoryboardSections>, episodes: ReturnType<typeof splitScriptIntoEpisodes>) {

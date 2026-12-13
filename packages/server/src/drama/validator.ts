@@ -1,3 +1,4 @@
+import { scriptIndex } from "@infinite-canvas/shared/drama-script";
 import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
 import { execFile } from "node:child_process";
 import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -19,11 +20,14 @@ export function writingBatchSize(remaining: number): number {
 
 /** Keep the same heading convention as the Python validator. */
 export function writingEpisodes(text: string, first = 1): string[] {
-    const headings = [...text.matchAll(/^[ \t]*#{0,3}[ \t]*第[ \t]*(\d+)[ \t]*集(?![\p{L}\p{N}_]).*$/gmu)];
-    if (headings.some((heading, index) => Number(heading[1]) !== first + index)) {
-        throw new DramaGateError("EPISODE_ORDER", `集号应从第 ${first} 集开始连续递增，请检查缺集、重复或乱序`, 422);
+    try {
+        return scriptIndex(text).map(({ no, raw }, index) => {
+            if (no !== first + index) throw Error();
+            return raw;
+        });
+    } catch {
+        throw new DramaGateError("EPISODE_ORDER", "请检查缺集、重复、中文集号或乱序，应连续递增，首集为 " + first, 422);
     }
-    return headings.map((heading, index) => text.slice(heading.index, headings[index + 1]?.index));
 }
 
 export function parseStoryboardSections(content: string): Array<{ index: number; epNum: number; duration: 15 | 30; body: string }> {
@@ -197,6 +201,16 @@ export async function runDramaValidation(
             throw new DramaGateError("INVALID_VALIDATION_KIND", `不支持的校验类型: ${String(options.kind)}`, 400);
         }
 
+        // Normalize Chinese headings only in the Python input copy.
+        if (episodes.length) {
+            const normalized = episodes.map((ep, i) => ep.replace(/^([ \t]*#{0,3}[ \t]*第[ \t]*)[^\s集]+(?=[ \t]*集)/u, (_, prefix) => prefix + (i + 1)));
+            if (normalized.join("") !== episodes.join("")) {
+                const prefix = script.slice(0, scriptIndex(script)[0].start);
+                episodes = normalized;
+                args[1] = path.join(tempDir, "normalized.md");
+                await writeFile(args[1], prefix + normalized.join(""));
+            }
+        }
         const batches = [];
         if (episodes.length > 5) {
             for (let i = 0; i < episodes.length;) {
