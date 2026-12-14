@@ -440,6 +440,8 @@ type VideoFixture = {
     downloads?: Step[];
     result?: unknown;
     invalid?: Input;
+    failure?: { message: string };
+    creates?: Case[];
 };
 
 const videoFixtures: VideoFixture[] = [
@@ -488,6 +490,26 @@ const videoFixtures: VideoFixture[] = [
         result: videoBlob,
         ...(id === "openai-video" ? { invalid: { videos: [videoUrl] } } : {}),
     })),
+    {
+        id: "openai-video-json",
+        create: {
+            name: "JSON 提交用比例换算时长，参考图转 data URL",
+            input: { images: [imageUrl], options: { ratio: "9:16", seconds: "10" } },
+            steps: [{
+                method: "post", url: root + "/v1/videos", headers: bearer,
+                data: { model: "test-model", prompt: "测试提示词", seconds: 10, ratio: "9:16", images: [imageData] },
+                response: { id: "task-1" },
+            }],
+            result: { id: "task-1" },
+        },
+        query: { method: "get", url: root + "/v1/videos/task-1", headers: bearer },
+        pending: [{ id: "task-1", status: "queued" }],
+        failed: { id: "task-1", status: "failed", error: { message: "模拟服务错误" } },
+        completed: { id: "task-1", status: "completed" },
+        downloads: [{ method: "get", url: root + "/v1/videos/task-1/content", headers: bearer, responseType: "blob", response: videoBlob }],
+        result: videoBlob,
+        failure: { message: "模拟服务错误" },
+    },
     {
         id: "gemini-video",
         taskId: "models/test-model/operations/task-1",
@@ -683,7 +705,7 @@ for (const video of videoFixtures) {
     fixtures.push({
         id: video.id,
         cases: [
-            video.create,
+            ...(video.creates ?? [video.create]),
             ...video.pending.map((response, index): Case => ({
                 name: "处理中状态 " + (index + 1),
                 input: { taskId: video.taskId || "task-1" },
@@ -703,12 +725,20 @@ for (const video of videoFixtures) {
                 name: "生成失败是终态，且不返回服务错误正文",
                 input: { taskId: video.taskId || "task-1" },
                 steps: [{ ...video.query, response: video.failed }],
-                result: { status: "failed" },
+                result: { status: "failed", ...video.failure },
             },
             ...(video.invalid ? [{ name: "拒绝不支持的参考素材", input: video.invalid, steps: [], error: /SCRIPT_/ }] : []),
         ],
     });
 }
+
+// 建单缺少任务 ID、业务错误响应都按失败处理，不能当成新任务继续轮询；建单样例本身是单条 Case。
+const videoJson = videoFixtures.find((video) => video.id === "openai-video-json")!;
+videoJson.creates = [
+    videoJson.create,
+    { ...videoJson.create, name: "缺少任务 ID 不返回成功任务", steps: [{ ...videoJson.create.steps[0], response: {} }], result: undefined, error: /video request failed|task id missing/ },
+    { ...videoJson.create, name: "业务错误响应被拒绝", steps: [{ ...videoJson.create.steps[0], response: { error: { message: "模拟服务错误" } } }], result: undefined, error: /video request failed/ },
+];
 
 const wan = fixtures.find((fixture) => fixture.id === "wan-video")!;
 const wanModes = [
