@@ -18,3 +18,7 @@ The first increment covers G8 packaging and text calls. Package validation alone
 4. Scope assistant edits to project, stage and episode. Preview candidates, require adoption and keep spend approval separate.
 5. Verify original, adaptation and long-form scenarios offline. Record real-model quality separately with explicit spending approval.
 6. Check desktop handoff, locking and recovery before release. Keep publication and human acceptance pending until confirmed.
+
+## 2A review desk
+
+Filter local, AI and G4 findings by source, episode, severity and status. Select the exact passage or identify episode, ambiguous quote and script-wide scope explicitly. Retain a deduplicated repair queue across filters and panel changes during editing. Only an explicit model action creates candidates. Locking, saving and rechecking must never apply a candidate or approve a gate.
