@@ -4,7 +4,7 @@ import { modelRequest } from "./drama-tasks.js";
 import { digest, batchMemory, readBook, checkpoints, reviewDraft, saveText, scriptFile, verifyRange } from "./writing.js";
 import { requireD3Spend } from "./spend.js";
 import { PLACEHOLDER_PNG } from "./placeholder.js";
-import { CANON_FILE, NAME_HEADER, syncNames } from "./canon.js";
+import { episodeCanon, CANON_FILE, NAME_HEADER, syncNames } from "./canon.js";
 import path from "node:path";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
@@ -175,7 +175,7 @@ export async function autofixGateValidation(
                 "3. 保持工业格式 `# 第 N 集`、`N-1 日 内 场景`、`人物：`、`△`、`角色：台词`，严禁出现秒数标记和 AI 腔。",
                 "只输出修复后的完整 Markdown 剧本，不要解释。",
                 `\n【Python 校验拦截报告】：\n${JSON.stringify(report)}`,
-                `\n【Canon 圣经与禁用旧名表】：\n${canon}`,
+                `\n【本批起始正典】：\n${episodeCanon(canon, i + 1, episodes.slice(i, end).join(""))}`,
                 `\n【待修复剧本】：\n${episodes.slice(i, end).join("\n")}`,
             ].join("\n");
             parts.push(stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), i+1, end-i))));
@@ -242,7 +242,7 @@ function parseJsonFromAi(raw: string): unknown {
 
 function batchReport(report: unknown, index: number) {
     if (report && typeof report === "object" && "batches" in report && Array.isArray(report.batches)) {
-        return { batch: report.batches[index], blocks: "blocks" in report ? report.blocks : [] };
+        return report.batches[index];
     }
     return report;
 }
@@ -565,7 +565,7 @@ export async function runGateStep(
         if (remaining) {
             const { memory } = await batchMemory(written, canon, remember);
             const prompt = [
-                "已锁定方向：" + (project.direction ?? "沿用既有大纲"), "前情与伏笔（以正典为准）", memory,
+                "沿用已锁定方向和本批故事卡。前情与伏笔（以正典为准）", memory,
                 `你是专业竖屏短剧编剧，请根据故事卡撰写第 ${first} 集至第 ${last} 集的完整分集剧本正文（档位：${project.tier}）。`,
                 "【必须严格遵守以下工业格式与校验红线，否则会被脚本拦截】：",
                 "1. 每集标题必须是独立一行的 # 第 N 集，N 使用连续阿拉伯数字。",
@@ -577,7 +577,7 @@ export async function runGateStep(
                 "7. 不要输出任何解释说明，直接输出完整剧本 Markdown。",
                 `\n【上一集正文】：\n${written.at(-1) ?? "无"}`,
                 `\n【故事卡】：\n${cards.slice(first - 1, last).join("")}`,
-                `\n【Canon 圣经】：\n${canon}`,
+                `\n【本批起始正典】：\n${episodeCanon(canon, first, cards.slice(first - 1, last).join(""))}`,
             ].join("\n");
             const content = stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), first, last-first+1)));
             if (writingEpisodes(content, first).length !== last - first + 1) {
@@ -650,6 +650,7 @@ export async function runGateStep(
     if (gate === "G6") {
         const scriptPath = "04-剧本正文/剧本正文.md";
         const script = await readIfExists(store, projectId, scriptPath);
+        const canon = (await store.readProjectFile(projectId, CANON_FILE)).content;
         const review = (await store.readProjectFile(projectId, "05-审稿与会诊记录.md")).content;
         const episodes = writingEpisodes(script);
         const parts: string[] = [];
@@ -658,7 +659,7 @@ export async function runGateStep(
             const notes = review.split(/^## 第 (?=\d+–\d+ 集)/m).filter((part, index) => !index || part.startsWith(`${i+1}–${end} 集`));
             const prompt = [
                 `请精修第 ${i+1} 至 ${end} 集台词，删除套话，保持剧情、人设和场次。每集 ${seconds} 秒，保留 # 第 N 集、场景头、人物：、△、角色：台词。只返回该批正文。`,
-                ...notes, episodes.slice(i, end).join("\n"),
+                episodeCanon(canon, i + 1, episodes.slice(i, end).join("")), ...notes, episodes.slice(i, end).join("\n"),
             ].join("\n");
             parts.push(stripMarkdownFence(await checkpoint(prompt, text => verifyRange(stripMarkdownFence(text), i+1, end-i))));
             i = end;

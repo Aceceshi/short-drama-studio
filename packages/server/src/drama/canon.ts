@@ -1,3 +1,4 @@
+import { kinds, materialsAt, clueState, type Material, type Clue } from "@infinite-canvas/shared/drama-materials";
 import { scriptIndex } from "@infinite-canvas/shared/drama-script";
 import { DramaGateError } from "./gates.js";
 import type { ValidationRunSummary } from "./types.js";
@@ -54,6 +55,11 @@ export function reviseCanon(previous: string, content: string, now: string, sour
         validateNames(table, source === "G1A" || nameTableHasRows(previous));
     }
     ledgerRows(content);
+    const previousRows = materialRows(previous);
+    const nextRows = materialRows(content);
+    if (JSON.stringify(previousRows) !== JSON.stringify(nextRows.slice(0, previousRows.length))) {
+        throw new DramaGateError("MATERIAL_HISTORY", "请保留既有素材记录，在素材中心追加版本", 409);
+    }
     return content
         .replace(versionLine, `- Canon 版本：v${version[1]}.${Number(version[2]) + 1}`)
         .replace(/^- 更新时间：.*$/m, `- 更新时间：${now}`)
@@ -66,6 +72,7 @@ function findTable(text: string, header: string) {
     const expected = cells(header).join("|");
     const headers = lines.flatMap((line, index) => line.trim().startsWith("|") && cells(line).join("|") === expected ? [index] : []);
     if (headers.length > 1) {
+        if (header === materialHeader) throw new DramaGateError("MATERIAL", "请保留唯一素材表", 422);
         if (header === NAME_HEADER) throw new DramaGateError("AMBIGUOUS_NAMES", "存在多份人物映射，请先合并为一份", 422);
         throw new DramaGateError("INVALID_LEDGER", "请合并重复的伏笔台账", 422);
     }
@@ -180,4 +187,79 @@ export function checkCanonContinuity(canon: string, script: string, validation: 
         ...validation, passed: false, exitCode: 2,
         report: { ...data, verdict: "BLOCK", blocks: [...blocks, ...issues] },
     };
+}
+
+const materialHeader = "| 素材ID | 类别 | 生效集 | 名称 | 别名 | 设定 | 剧情时间 | 持有或知情人 | 媒体ID | 轨道 | 参考文件 | 伏笔编号 |";
+
+/** Only store plain cells. Reference labels are never file-system inputs. */
+export function parseMaterial(value: unknown): Material {
+    const invalid = () => new DramaGateError("MATERIAL", "请核对素材类型、生效集和必填项，单行内容不能含竖线或反引号", 422);
+    if (!value || typeof value !== "object") throw invalid();
+    const record = value as Record<string, unknown>;
+    function field(key: keyof Material) {
+        const v = record[key];
+        if (typeof v !== "string" || /[|\r\n\x60]/.test(v)) throw invalid();
+        return v.trim();
+    }
+    const id = field("id"), name = field("name"), detail = field("detail"), track = field("track");
+    const kind = kinds.find(k => k === record.kind);
+    const from = record.from;
+    if (!kind || typeof from !== "number" || !Number.isSafeInteger(from) || from < 1 || !name || !detail ||
+        (track !== "" && track !== "S" && track !== "J")) throw invalid();
+    return { id, kind, from, name, aliases: field("aliases"), detail, time: field("time"),
+        holder: field("holder"), mediaId: field("mediaId"), track, file: field("file"), clueId: field("clueId") };
+}
+
+export function materialRows(canon: string): Material[] {
+    const table = findTable(canon, materialHeader);
+    if (!table) return [];
+    const [, divider, ...rows] = table.split("\n");
+    if (!validDivider(divider, 12)) throw new DramaGateError("MATERIAL", "请保留素材表头和分隔行", 422);
+    return rows.map(line => {
+        const fields = cells(line);
+        const [id, kind, from, name, aliases, detail, time, holder, mediaId, track, file, clueId] = fields;
+        if (fields.length !== 12 || !id) throw new DramaGateError("MATERIAL", "素材记录不完整", 422);
+        return parseMaterial({ id, kind, from: Number(from), name, aliases, detail, time, holder, mediaId, track, file, clueId });
+    });
+}
+
+export function appendMaterial(canon: string, row: Material) {
+    const newline = canon.includes("\r\n") ? "\r\n" : "\n";
+    const table = findTable(canon, materialHeader).replace(/\n/g, newline);
+    const entry = "| " + [row.id, row.kind, row.from, row.name, row.aliases, row.detail, row.time,
+        row.holder, row.mediaId, row.track, row.file, row.clueId].join(" | ") + " |";
+    if (table) return canon.replace(table, () => table + newline + entry);
+    return [canon, "", "## 分集素材版本", "", materialHeader, "|" + " --- |".repeat(12), entry, ""].join(newline);
+}
+
+export function clueTimeline(canon: string): Clue[] {
+    if (!canon) return [];
+    const episode = (value: string) => Number(/^第?\s*(\d+)(?:\s*集|\s*[-－]|$)/.exec(value)?.[1] ?? 0);
+    let rows: string[][];
+    try {
+        rows = ledgerRows(canon);
+    } catch (e) {
+        // Keep legacy projects readable. The formal continuity check still reports malformed tables.
+        if (e instanceof DramaGateError && e.code === "INVALID_LEDGER") return [];
+        throw e;
+    }
+    return rows.map(([id, planted, , , deadline, , evidence, status]) => ({
+        id, from: episode(planted), due: episode(deadline),
+        recovered: status === "已回收" ? episode(evidence) : 0,
+    })).filter(c => c.id && c.from > 0);
+}
+
+/** Omit undated prose, private media metadata, future aliases and eventual ledger outcomes. */
+export function episodeCanon(canon: string, no: number, episodeText: string) {
+    const names = nameTable(canon).split("\n").slice(2).map(cells)
+        .filter(([old, aliases, current]) => current && [old, current, ...(aliases ?? "").split(/[、,，;/]/)]
+            .some(name => name && !["无", "-", "不适用", "N/A"].includes(name) && episodeText.includes(name)))
+        .map(([, , current]) => current);
+    const clues = clueTimeline(canon).filter(c => c.from <= no)
+        .map(c => "伏笔 " + c.id + " · " + clueState(c, no));
+    const facts = materialsAt(materialRows(canon), no).map(row =>
+        [row.kind, row.name, row.aliases && "别名 " + row.aliases, row.detail,
+            row.time && "剧情时间 " + row.time, row.holder && "持有或知情人 " + row.holder]
+            .filter(Boolean).join(" · "));
+    return ["正式角色名：" + names.join("、"), ...clues, ...facts].join("\n");
 }

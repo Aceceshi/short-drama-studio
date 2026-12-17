@@ -1,3 +1,4 @@
+import { materialBook, changeMaterial, type MaterialInput } from "./materials.js";
 import { createSchedule, currentSchedule, type ScheduleInput } from "./schedule.js";
 import { checkTaskActive } from "./drama-tasks.js";
 import { runDramaValidation, writingBatchSize } from "./validator.js";
@@ -7,14 +8,14 @@ import type { RewriteWork } from "@infinite-canvas/shared/drama-script";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { episodeNumber, inspectScript, replaceEpisode, tokenize } from "@infinite-canvas/shared/drama-script";
-import { CANON_FILE, checkCanonContinuity } from "./canon.js";
+import { CANON_FILE, episodeCanon, checkCanonContinuity } from "./canon.js";
 import { DramaGateError } from "./gates.js";
 import { digest, scriptFile } from "./writing.js";
 import { checkBase, indexed, metadata, persist, revision, scriptPath, scriptWrite, selectedCandidates } from "./revisions.js";
 import type { DramaWorkspaceStore } from "./workspace.js";
 import type { ValidationRunSummary } from "./types.js";
 
-interface Input extends ScheduleInput {
+interface Input extends ScheduleInput, MaterialInput {
     candidateIds?: string[];
     projectId: string;
     previous: string | null;
@@ -34,7 +35,7 @@ interface Input extends ScheduleInput {
 function requireValid(ok: unknown, message: string): asserts ok {
     if (!ok) throw new DramaGateError("DESK", message, 422);
 }
-function sourceFor(source: string, card: string, notes: string) {
+function sourceFor(source: string, card: string) {
     const chapter = /第\s*([〇零一二三四五六七八九十百千万两\d]+)\s*章/g;
     const ranges = [
         ...card.matchAll(
@@ -53,7 +54,7 @@ function sourceFor(source: string, card: string, notes: string) {
     } catch {
         /* Ambiguous chapter numbers must never be guessed. */
     }
-    return notes ? "未能唯一映射，以下为完整分章记录\n" + notes : source;
+    return "";
 }
 
 function continuityBlocks(canon: string, text: string) {
@@ -297,8 +298,12 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
     const [cards, canon, memory, review] = await Promise.all(
         ["03-故事卡/分集故事卡.md", CANON_FILE, "04-批次审稿与伏笔.md", "05-审稿与会诊记录.md"].map(read),
     );
+    if (action === "materialPreview" || action === "materialSave") {
+        return changeMaterial(store, project, input, canon, text, cards);
+    }
     if (action === "load") {
         return {
+            materials: materialBook(canon),
             text,
             base: digest(text),
             savedAt: (await stat(await scriptPath(dir))).mtime.toISOString(),
@@ -321,43 +326,15 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
         );
         if (!ep) requireValid(project.gates.G3.status === "GO", "请先审核放行故事卡");
     }
-    const [setup, outline, plan, mapping, source, notes] = await Promise.all(
-        [
-            "01-立项评分与分流卡.md",
-            "02-方向卡与两版大纲.md",
-            "03-故事卡/全剧阶段大纲.md",
-            "01A-改编源文本提取与拆书映射.md",
-            "00-原始源文本.md",
-            "01A-分章拆书记录.md",
-        ].map(read),
-    );
+    const source = await read("00-原始源文本.md");
     const context = [
-        "处理第 " + no + " 集。" + [project.name, project.genre, project.logline, project.tier].join(" · "),
-        setup,
-        "唯一锁定方向",
-        project.direction,
-        "备选大纲（只按锁定方向）",
-        outline,
-        "全剧及阶段大纲",
-        plan,
-        "本集故事卡",
-        card,
-        "原著映射",
-        mapping,
-        "对应原文或拆书记录",
-        sourceFor(source, card ?? "", notes),
-        "正典与伏笔台账",
-        canon,
-        "当前阶段 " + project.activeGate + " · 本集参考资产（仅用于连续性核对）",
-        ...((project.references?.[project.d3Track ?? "J"] ?? [])
-            .filter(row => row.match && (ep?.body.includes(row.match) || card?.includes(row.match)))
-            .map(row => row.file + "：" + row.prompt)),
-        "批次人物状态、身份关系、认知边界、时间线、场景道具归属和回收要求（可能滞后，以正文及正典为准；勿泄露未来信息）",
-        memory,
+        "处理第 " + no + " 集。" + [project.name, project.genre, project.tier].join(" · "),
+        "只按本集已知信息写作，不得把其他人物的认知当作本角色已知。倒叙按剧情时间核对。",
+        "本集故事卡", card,
+        "故事卡明确对应的原文章节", sourceFor(source, card ?? ""),
+        "本集可用正典", episodeCanon(canon, no, [card, ep?.body].join("\n")),
         "前集（开头承接其结尾）",
-        episodes.find((e) => e.no === no - 1)?.body,
-        "后集（结尾必须导向其开头）",
-        episodes.find((e) => e.no === no + 1)?.body,
+        episodes.find(e => e.no === no - 1)?.body,
         "当前正文",
         ep?.body,
     ].join("\n");

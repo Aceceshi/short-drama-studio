@@ -1,3 +1,4 @@
+import { episodeCanon } from "./canon.js";
 import { protectLocked } from "./revisions.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -129,7 +130,7 @@ export async function batchMemory(episodes: string[], canon: string, generate: G
         const prompt = [
             `逐集审核第 ${start+1}–${end} 集。列出集号、场次、冲突、钩子、因果问题与修改建议。然后单独一行写 ## 连续性记忆。`,
             "在该标题后更新累计人物关系、认知、道具归属、时间线和伏笔台账。逐条保留未回收线索的编号、埋设集、回收期限、状态、证据，标注超期与矛盾。不得改写正典。",
-            "正典", canon, "上批记忆", memory, "本批正文", episodes.slice(start, end).map(episode => episode.trim()).join("\n"),
+            "本批起始正典", episodeCanon(canon, start + 1, episodes.slice(start, end).join("")), "上批记忆", memory, "本批正文", episodes.slice(start, end).map(episode => episode.trim()).join("\n"),
         ].join("\n");
         const marker = /^## 连续性记忆[ \t]*$/m;
         const result = await generate(prompt, text => {
