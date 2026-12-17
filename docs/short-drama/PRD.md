@@ -34,3 +34,7 @@ In the writing desk, choose guided (one episode per confirmation) or automatic (
 ## 2D project materials
 
 In the desk materials panel, inspect what is known at the selected episode. Record characters, locations, props, voices, knowledge and foreshadowing with effective episodes. Link existing media and track references without modifying them. Preview affected episodes and actual prompt packs before explicitly saving a revision. Keep prior episode views and existing Canon gates intact.
+
+## 2E project screenwriter
+
+In AI 编剧, inspect the current project, gate, episode, selection and sources without dispatch. Ask read-only questions and follow up within this scope. Keep future episodes out of old scenes. Allow a user to move an answer into the rewrite instruction. Reuse the existing explicit candidate generation, comparison and adoption steps. No model response can approve a gate, authorize spend or write a script.
