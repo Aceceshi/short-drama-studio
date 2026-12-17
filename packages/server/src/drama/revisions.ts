@@ -1,7 +1,7 @@
 import path from "node:path";
 import { readFile, mkdir, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { inspectScript, scriptIndex, replaceEpisode, type Issue, type ScriptCandidate } from "@infinite-canvas/shared/drama-script";
+import { inspectScript, scriptIndex, replaceEpisode, type Issue, type ScriptCandidate, type EpisodeSchedule } from "@infinite-canvas/shared/drama-script";
 import { digest, saveText, scriptFile } from "./writing.js";
 import type { DramaProjectState } from "./types.js";
 import { DramaGateError, resetForRevalidation } from "./gates.js";
@@ -21,6 +21,7 @@ interface History extends Change {
     numbers: number[];
 }
 interface Meta {
+    schedule?: EpisodeSchedule;
     candidates: ScriptCandidate[];
     locked: number[];
     ignored: string[];
@@ -125,6 +126,10 @@ export async function writeScript(dir: string, project: DramaProjectState, text:
         }
         if (text !== expected) throw new DramaGateError("CANDIDATE", "正文与候选不匹配，请重新载入", 409);
         const base = digest(text);
+        const plan = meta.schedule;
+        if (plan && plan.base === change.base && selected.every(c => plan.targets.slice(0, plan.cursor).includes(c.no))) {
+            plan.base = base;
+        }
         meta.candidates = meta.candidates.filter(c => !selected.includes(c)).map(c =>
             c.projectId === project.id && c.base === change.base &&
             c.before === (next.find(ep => ep.no === c.no)?.body ?? "") ? { ...c, base } : c);

@@ -1,3 +1,5 @@
+import { createSchedule, currentSchedule, type ScheduleInput } from "./schedule.js";
+import { checkTaskActive } from "./drama-tasks.js";
 import { runDramaValidation, writingBatchSize } from "./validator.js";
 import type { GateFinding, GateReview } from "@infinite-canvas/shared/drama-script";
 import { randomUUID } from "node:crypto";
@@ -10,25 +12,21 @@ import { DramaGateError } from "./gates.js";
 import { digest, scriptFile } from "./writing.js";
 import { checkBase, indexed, metadata, persist, revision, scriptPath, scriptWrite, selectedCandidates } from "./revisions.js";
 import type { DramaWorkspaceStore } from "./workspace.js";
-import type { ModelSelection } from "./runner.js";
 import type { ValidationRunSummary } from "./types.js";
 
-interface Input {
+interface Input extends ScheduleInput {
     candidateIds?: string[];
     projectId: string;
     previous: string | null;
     body: string;
     work?: RewriteWork;
     action: string;
-    base: string;
     text: string;
     no: number;
     locked: boolean;
     issue: string;
     ids?: string[];
     id: string;
-    model?: ModelSelection;
-    instruction: string;
     range?: [number, number];
     source: string;
     note: string;
@@ -157,14 +155,15 @@ export async function desk(
     model: (prompt: string) => Promise<string>,
 ) {
     const execute = () => handleDesk(store, id, input, model);
-    return ["load", "lock", "ignore", "candidate", "discard"].includes(input.action)
+    return ["load", "lock", "ignore", "candidate", "discard", "schedule", "clearSchedule"].includes(input.action)
         ? scriptWrite(store.getProjectDir(id), execute) : execute();
 }
 
-async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input, model: (prompt: string) => Promise<string>) {
+async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
+    model: (prompt: string) => Promise<string>, scheduled = false): Promise<object> {
     const project = await store.getProject(id),
         dir = store.getProjectDir(id);
-    const { action, no } = input;
+    let { action, no } = input;
     if (action === "version") return revision(dir, input.id);
     const read = async (file: string) => {
         try {
@@ -202,6 +201,36 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input, 
             ...(await metadata(dir)),
             project: await store.getProject(id),
         };
+    }
+    if (action === "schedule" || action === "clearSchedule") {
+        if (action === "schedule") {
+            meta.schedule = createSchedule(project, meta, input, text, await read("03-故事卡/分集故事卡.md"));
+        } else {
+            currentSchedule(project, meta, input, true);
+            delete meta.schedule;
+        }
+        await persist(dir, meta);
+        return { schedule: meta.schedule ?? null };
+    }
+    if (action === "step") {
+        const plan = currentSchedule(project, meta, input);
+        no = plan.targets[plan.cursor];
+        if (meta.locked.includes(no) || meta.candidates.some(c => c.no === no)) {
+            return scriptWrite(dir, async () => {
+                const latest = await metadata(dir);
+                const current = currentSchedule(await store.getProject(id), latest, input);
+                checkBase(await read(scriptFile), input.base);
+                checkTaskActive();
+                current.skipped.push(no);
+                current.cursor++;
+                await persist(dir, latest);
+                return { schedule: current, candidates: latest.candidates };
+            });
+        }
+        action = "generate";
+        scheduled = true;
+        const goal = plan.goal === "draft" ? "根据本集故事卡首次生成完整正文" : "精修本集，保留主线与伏笔";
+        input = { ...input, action, no, range: undefined, ids: undefined, instruction: goal + " " + plan.instruction };
     }
     const episodes = indexed(text),
         ep = episodes.find((e) => e.no === no);
@@ -242,8 +271,14 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input, 
             model: typeof input.model?.model === "string" ? input.model.model : undefined,
             work: work ? { no, instruction: work.instruction, ids: work.ids, range: work.range } : undefined,
         });
+        if (scheduled) {
+            const plan = currentSchedule(project, meta, input);
+            requireValid(plan.targets[plan.cursor] === no, "当前集已变化");
+            checkTaskActive();
+            plan.cursor++;
+        }
         await persist(dir, meta);
-        return { candidates: meta.candidates };
+        return { candidates: meta.candidates, schedule: meta.schedule };
     }
     if (action === "lock" || action === "ignore") {
         if (action === "lock") {
@@ -426,6 +461,13 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input, 
         const chars = body.replace(/\s/g, "").length;
         if (chars < 200) missing.push("正文不足200字（当前 " + chars + " 字）");
         requireValid(!missing.length, "模型返回的候选稿未通过校验：缺少" + missing.join("、") + "，原稿保留");
+    }
+    if (scheduled) {
+        checkTaskActive();
+        return scriptWrite(dir, () => handleDesk(store, id, {
+            ...input, action: "candidate", projectId: id, previous: null, no, body,
+            note: input.instruction, work: { no, instruction: input.instruction },
+        }, model, true));
     }
     const result = inspectScript(replaceEpisode(text, no, body), project.tier, project.genre).find((e) => e.no === no)!;
     return { body, checks: result.issues.filter((i) => i.level === "BLOCK" || i.level === "ERROR") };

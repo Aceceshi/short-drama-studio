@@ -25,7 +25,7 @@ function handleRoute(fn: (req: Request, res: Response) => Promise<void>) {
         const id = String(req.params.id || "").toLowerCase();
         const run = () => fn(req, res);
         const write = id && req.method !== "GET" && !req.path.endsWith("/task");
-        void (write ? exclusive(id, run) : run()).catch((error: unknown) => {
+        void (write ? exclusive(id, run, req.body?.requestId) : run()).catch((error: unknown) => {
             if (error instanceof DramaGateError) {
                 return void res.status(error.status).json({
                     ok: false,
@@ -60,7 +60,7 @@ export function mountDrama(app: Express, options?: { workspaceRoot?: string; fal
     );
 
     app.post("/api/drama/projects/:id/task", handleRoute(async (req, res) => {
-        res.json({ task: control(String(req.params.id).toLowerCase(), req.body?.action) });
+        res.json({ task: control(String(req.params.id).toLowerCase(), req.body?.action, req.body?.requestId) });
     }));
     app.post("/api/drama/projects/:id/desk", handleRoute(async (req, res) => {
         res.json(await desk(store, String(req.params.id), req.body, prompt => {

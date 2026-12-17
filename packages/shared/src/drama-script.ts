@@ -352,3 +352,26 @@ export interface ScriptCandidate {
     model?: string;
     work?: RewriteWork;
 }
+
+export interface EpisodeSchedule {
+    id: string;
+    projectId: string;
+    base: string;
+    gate: "G4" | "G6";
+    mode: "guided" | "auto";
+    goal: "draft" | "revise";
+    model: { groupId: string; scriptId: string; model: string };
+    instruction: string;
+    targets: number[];
+    cursor: number;
+    skipped: number[];
+}
+
+/** Use the same target list for the cost preview and server-side dispatch. */
+export function scheduleTargets(goal: EpisodeSchedule["goal"], from: number, to: number,
+    episodes: { no: number }[], cards: { no: number }[], locked: number[], candidates: { no: number }[]) {
+    const excluded = new Set([...locked, ...candidates.map(c => c.no)]);
+    if (goal === "draft") for (const ep of episodes) excluded.add(ep.no);
+    return (goal === "draft" ? cards : episodes).map(e => e.no)
+        .filter(no => no >= from && no <= to && !excluded.has(no));
+}

@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DramaGateError } from "./gates.js";
 
-type Job = { controller: AbortController; label: string; done: number; paused: boolean; resume?: () => void };
+type Job = { requestId?: string; controller: AbortController; label: string; done: number; paused: boolean; resume?: () => void };
 const active = new Map<string, Job>();
 const current = new AsyncLocalStorage<Job>();
-export function control(id: string, action?: string) {
+export function control(id: string, action?: string, requestId?: string) {
     const job = active.get(id);
-    if (!job) return null;
+    if (!job || (requestId && job.requestId !== requestId)) return null;
     if (action === "pause") job.paused = true;
     if (action === "resume" || action === "stop") {
         if (action === "stop") job.controller.abort();
@@ -15,9 +15,9 @@ export function control(id: string, action?: string) {
     }
     return { paused: job.paused, label: job.label, done: job.done, stopping: job.controller.signal.aborted };
 }
-export async function exclusive(id: string, fn: () => Promise<void>) {
+export async function exclusive(id: string, fn: () => Promise<void>, requestId?: string) {
     if (active.has(id)) throw new DramaGateError("BUSY", "项目正在执行任务，请稍后重试", 409);
-    const job: Job = { controller: new AbortController(), label: "处理项目", done: 0, paused: false };
+    const job: Job = { requestId, controller: new AbortController(), label: "处理项目", done: 0, paused: false };
     active.set(id, job);
     try {
         await current.run(job, fn);
@@ -28,6 +28,11 @@ export async function exclusive(id: string, fn: () => Promise<void>) {
         active.delete(id);
     }
 }
+/** A stopped request must not publish a candidate after model output validation. */
+export function checkTaskActive() {
+    current.getStore()?.controller.signal.throwIfAborted();
+}
+
 export async function modelRequest(prompt: string, run: (signal: AbortSignal) => Promise<string>) {
     const job = current.getStore();
     if (!job) return run(new AbortController().signal);
