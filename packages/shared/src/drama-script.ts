@@ -133,6 +133,19 @@ export const fixes = {
     roster: "按正典核对姓名及本场人物，保留场外声音",
     format: "按 V22 补齐场头、人物、△动作和台词",
 };
+export interface GateFinding {
+    no: number;
+    line: number;
+    level: "BLOCK" | "WARNING";
+    rule: string;
+    detail: string;
+}
+export interface GateReview {
+    base: string;
+    passed: boolean;
+    findings: GateFinding[];
+}
+
 export type Issue = {
     id: string;
     no: number;

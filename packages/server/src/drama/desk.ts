@@ -1,3 +1,5 @@
+import { runDramaValidation, writingBatchSize } from "./validator.js";
+import type { GateFinding, GateReview } from "@infinite-canvas/shared/drama-script";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { episodeNumber, inspectScript, replaceEpisode, tokenize } from "@infinite-canvas/shared/drama-script";
@@ -101,6 +103,37 @@ function formatIssueTask(i: ReturnType<typeof inspectScript>[number]["issues"][n
     }
 }
 
+/** Python counts lines from the preface for a single file, but resets at each split batch. */
+function gateFindings(text: string, report: unknown): GateFinding[] {
+    requireValid(report && typeof report === "object" && "blocks" in report && "warnings" in report,
+        "G4 未返回完整报告，请重新校验");
+    const episodes = indexed(text);
+    const offsets = new Map<number, number>();
+    let offset = text.slice(0, episodes[0]?.start).split("\n").length - 1;
+    let next = 0;
+    episodes.forEach((ep, index) => {
+        if (episodes.length > 5 && index === next) {
+            offset = 0;
+            next += writingBatchSize(episodes.length - index);
+        }
+        offsets.set(ep.no, offset);
+        offset += ep.raw.split("\n").length - 1;
+    });
+    const findings: GateFinding[] = [];
+    function append(rows: unknown, level: GateFinding["level"]) {
+        requireValid(Array.isArray(rows), "G4 诊断列表无效");
+        for (const row of rows) {
+            requireValid(typeof row?.rule === "string" && typeof row.detail === "string", "G4 诊断内容无效");
+            const no = offsets.has(row.ep) ? Number(row.ep) : 0;
+            const line = no && Number.isInteger(row.line) ? row.line - (offsets.get(no) ?? 0) : 0;
+            findings.push({ no, line: line > 1 ? line : 0, level, rule: row.rule, detail: row.detail });
+        }
+    }
+    append(report.blocks, "BLOCK");
+    append(report.warnings, "WARNING");
+    return findings;
+}
+
 export async function desk(
     store: DramaWorkspaceStore,
     id: string,
@@ -122,6 +155,12 @@ export async function desk(
     const text = await read(scriptFile),
         meta = await metadata(dir);
     if (action !== "load") checkBase(text, input.base);
+    if (action === "g4") {
+        const result = await runDramaValidation(dir, { kind: "g4", tier: project.tier });
+        checkBase(await read(scriptFile), input.base);
+        const findings = gateFindings(text, result.report);
+        return { base: input.base, passed: result.passed, findings } satisfies GateReview;
+    }
     if (action === "save") {
         requireValid(typeof input.text === "string", "正文无效");
         const source = ["采用候选", "历史恢复", "自动保存", "手动保存"].includes(input.source) ? input.source : "编辑";
@@ -243,12 +282,13 @@ export async function desk(
                         typeof i?.quote === "string" &&
                         i.quote.trim() &&
                         ep.body.includes(i.quote) &&
-                        typeof i.reason === "string" &&
-                        typeof i.advice === "string",
+                        typeof i.reason === "string" && i.reason.trim() &&
+                        typeof i.advice === "string" && i.advice.trim(),
                 ),
             "审稿缺少可核实原文，未采信",
         );
-        return { audit: data };
+        checkBase(await read(scriptFile), input.base);
+        return { base: input.base, audit: data };
     }
     const original = ep?.body ?? "";
     const issues =
