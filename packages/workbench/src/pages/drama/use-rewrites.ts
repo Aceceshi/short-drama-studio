@@ -8,6 +8,7 @@ export type Audit = { quote: string; reason: string; advice: string };
 export function useRewrites(data: Desk | undefined, model: AvailableTextModel | undefined, fail: (s: string) => void, update: (info: Desk) => void) {
     const candidates = data?.candidates ?? [];
     const [audits, setAudits] = useState<Record<number, { items: Audit[]; base: string; error?: string }>>({});
+    useEffect(() => setAudits({}), [data?.materials.digest]);
     const [pending, setPending] = useState<Work[]>([]),
         [failed, setFailed] = useState<Record<number, string>>({});
     const [running, setRunning] = useState(false),

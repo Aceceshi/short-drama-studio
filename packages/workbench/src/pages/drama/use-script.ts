@@ -1,3 +1,4 @@
+import type { MaterialBook } from "@infinite-canvas/shared/drama-materials";
 import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
 import { scriptIndex, type Issue, type ScriptCandidate, type EpisodeSchedule } from "@infinite-canvas/shared/drama-script";
@@ -12,6 +13,7 @@ export interface Version {
     numbers: number[];
 }
 export interface Desk {
+    materials: MaterialBook;
     project: DramaProjectState;
     candidates: ScriptCandidate[];
     schedule?: EpisodeSchedule | null;

@@ -1,3 +1,5 @@
+import { materialsAt } from "@infinite-canvas/shared/drama-materials";
+import { Materials } from "./materials";
 import { useNavigate } from "react-router-dom";
 import { StudioNav } from "./studio-nav";
 import type { GateId } from "./api";
@@ -87,6 +89,10 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const [gate, setGate] = useState<GateReview>();
     const [checkingGate, setCheckingGate] = useState(false);
     const [gateError, setGateError] = useState("");
+    useEffect(() => {
+        setGate(undefined);
+        setGateError("");
+    }, [data?.materials.digest]);
     const [queue, setQueue] = useState<string[]>([]);
     useEffect(() => setQueue([]), [data?.base]);
     const [issueScope, setIssueScope] = useState<number>();
@@ -193,8 +199,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         try { return episodeNumber(m[1]); } catch { return 0; }
     }))];
     const track = project.d3Track ?? "J";
-    const assets = (project.references?.[track] ?? []).filter(row =>
-        row.match && (ep?.body.includes(row.match) || card?.body.includes(row.match)));
+    const assets = materialsAt(info.materials.rows, no).map(row => row.name);
     const duration = project.d3ShotDuration;
     const perEpisode = duration && (project.tier === "2min" ? 120 : 60) / duration;
     function leave(action: () => void) {
@@ -946,7 +951,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                     {requested.filter(n => n !== no).map(n => numbers.includes(n)
                                         ? <button key={n} className={btn} disabled={blocked} onClick={() => go(n)}>切到要求中提到的第 {n} 集</button>
                                         : <p key={n}>要求中的集号不在当前项目内，请核对。</p>)}
-                                    {assets.length > 0 && <p className="break-all">关联设定 · {assets.map(a => a.file).join("、")}</p>}
+                                    {assets.length > 0 && <p className="break-all">本集正典 · {assets.join("、")}</p>}
                                     {perEpisode && <p>采用后需复核轨道 {track} 的源镜头 {(no - 1) * perEpisode + 1}–{no * perEpisode}。画布不会自动改写。</p>}
                                 </div>
                                 <button className={primary + " w-full"}
@@ -964,13 +969,16 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                 <p className="text-muted-foreground">在中间对比候选，采用前保留原稿。</p>
                             </div>}
                             {tab === "素材" && <div className="space-y-3">
-                                <strong>第 {no} 集 · 故事卡</strong>
+                                <Materials key={no} data={info} no={no} blocked={blocked || readOnly}
+                                    update={doc.update} saving={setLoading} />
+                                <strong className="block">第 {no} 集 · 故事卡</strong>
                                 <p className="whitespace-pre-wrap leading-6">{card?.body || "暂无故事卡"}</p>
-                                <strong className="block">项目媒体资产</strong>
+                                <details><summary>全项目媒体（含后续集，仅供管理）</summary>
                                 {!project.mediaAssets?.length && <p>尚未登记媒体资产</p>}
                                 {project.mediaAssets?.map(asset => <p key={asset.id} className="break-all border-b py-2">
                                     {asset.name} · {asset.currentVersion} {asset.isPlaceholder ? "（占位）" : ""}
                                 </p>)}
+                                </details>
                             </div>}
                             {tab === "体检" && (
                                 <>
