@@ -1,5 +1,6 @@
 import { materialBook, changeMaterial, type MaterialInput } from "./materials.js";
-import { createSchedule, currentSchedule, type ScheduleInput } from "./schedule.js";
+import { askWriter, writerKey, writerSources } from "./writer.js";
+import { writingGate, createSchedule, currentSchedule, type ScheduleInput } from "./schedule.js";
 import { checkTaskActive } from "./drama-tasks.js";
 import { runDramaValidation, writingBatchSize } from "./validator.js";
 import type { GateFinding, GateReview } from "@infinite-canvas/shared/drama-script";
@@ -17,6 +18,8 @@ import type { ValidationRunSummary } from "./types.js";
 
 interface Input extends ScheduleInput, MaterialInput {
     candidateIds?: string[];
+    writerKey?: string;
+    turns?: unknown;
     projectId: string;
     previous: string | null;
     body: string;
@@ -177,6 +180,18 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
     const text = await read(scriptFile),
         meta = await metadata(dir);
     if (action !== "load") checkBase(text, input.base);
+    async function contextKey() {
+        const [current, canon, cards, source] = await Promise.all([
+            store.getProject(id), read(CANON_FILE), read("03-故事卡/分集故事卡.md"), read("00-原始源文本.md"),
+        ]);
+        return writerKey(current, canon, cards, source);
+    }
+    async function verifyWriter() {
+        if (input.projectId !== id || input.writerKey !== await contextKey())
+            throw new DramaGateError("WRITER_SCOPE", "项目、阶段或资料已变化，请重新载入", 409);
+        checkBase(await read(scriptFile), input.base);
+        checkTaskActive();
+    }
     if (action === "g4") {
         const result = await runDramaValidation(dir, { kind: "g4", tier: project.tier });
         checkBase(await read(scriptFile), input.base);
@@ -187,6 +202,12 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
         requireValid(typeof input.text === "string", "正文无效");
         const source = ["采用候选", "历史恢复", "自动保存", "手动保存"].includes(input.source) ? input.source : "编辑";
         const canon = await read(CANON_FILE);
+        if (source === "采用候选") {
+            writingGate(project);
+            const key = await contextKey();
+            const selected = selectedCandidates(meta, id, input.candidateIds);
+            requireValid(selected.every(c => !c.writerKey || c.writerKey === key), "候选依据已变化，请重新生成");
+        }
         if (text !== input.text || source === "采用候选")
             await store.writeProjectFile(id, scriptFile, input.text, "editor", {
                 base: input.base,
@@ -197,6 +218,7 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
             });
         return {
             base: digest(input.text),
+            writerKey: await contextKey(),
             ledger: continuityBlocks(canon, input.text),
             savedAt: (await stat(await scriptPath(dir))).mtime.toISOString(),
             ...(await metadata(dir)),
@@ -242,6 +264,10 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
         return { candidates: meta.candidates };
     }
     if (action === "candidate") {
+        if (input.writerKey !== undefined) {
+            await verifyWriter();
+            writingGate(project);
+        }
         requireValid(input.projectId === id && Number.isSafeInteger(no) && no > 0, "项目或集号不匹配");
         requireValid(!meta.locked.includes(no) && !project.upstreamReadOnly && !project.reconcileScript &&
             !Object.values(project.gates).some(g => g.status === "ESCALATED"), "当前项目或剧集不可修改");
@@ -268,7 +294,7 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
         }
         meta.candidates = meta.candidates.filter(c => c.no !== no);
         meta.candidates.push({
-            id: randomUUID(), projectId: id, no, base: input.base, before, body, note,
+            id: randomUUID(), projectId: id, no, base: input.base, before, body, note, writerKey: input.writerKey,
             model: typeof input.model?.model === "string" ? input.model.model : undefined,
             work: work ? { no, instruction: work.instruction, ids: work.ids, range: work.range } : undefined,
         });
@@ -299,10 +325,14 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
         ["03-故事卡/分集故事卡.md", CANON_FILE, "04-批次审稿与伏笔.md", "05-审稿与会诊记录.md"].map(read),
     );
     if (action === "materialPreview" || action === "materialSave") {
-        return changeMaterial(store, project, input, canon, text, cards);
+        const result = await changeMaterial(store, project, input, canon, text, cards);
+        return action === "materialSave" ? { ...result, writerKey: await contextKey() } : result;
     }
+    const source = await read("00-原始源文本.md");
+    const key = writerKey(project, canon, cards, source);
     if (action === "load") {
         return {
+            writerKey: key,
             materials: materialBook(canon),
             text,
             base: digest(text),
@@ -315,10 +345,15 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
             ...meta,
         };
     }
-    requireValid(action === "generate" || action === "audit", "未知任务");
+    const query = action === "writerContext" || action === "writerAsk";
+    requireValid(action === "generate" || action === "audit" || query, "未知任务");
+    if (query || input.writerKey !== undefined) {
+        requireValid(input.projectId === id && input.writerKey === key, "编剧上下文已变化，请重新载入");
+    }
     const card = indexed(cards).find((e) => e.no === no)?.body;
     requireValid(Number.isSafeInteger(no) && no > 0 && (ep || card), "请先为目标集生成故事卡");
     if (action === "generate") {
+        writingGate(project);
         requireValid(!meta.locked.includes(no) && !project.upstreamReadOnly, "本集或项目已锁定");
         requireValid(
             !project.reconcileScript && !Object.values(project.gates).some((g) => g.status === "ESCALATED"),
@@ -326,17 +361,20 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
         );
         if (!ep) requireValid(project.gates.G3.status === "GO", "请先审核放行故事卡");
     }
-    const source = await read("00-原始源文本.md");
+    const sources = writerSources(no, ep?.body ?? "", card ?? "",
+        episodes.find(e => e.no === no - 1)?.body ?? "",
+        episodeCanon(canon, no, [card, ep?.body].join("\n")), sourceFor(source, card ?? ""), input.range);
+    if (query) {
+        if (action === "writerContext") return { sources };
+        const scope = digest(JSON.stringify([key, input.base, no, input.range]));
+        const turn = await askWriter(sources, scope, project, no, input.instruction, input.turns ?? [], model);
+        await verifyWriter();
+        return { sources, turn };
+    }
     const context = [
-        "处理第 " + no + " 集。" + [project.name, project.genre, project.tier].join(" · "),
+        "处理第 " + no + " 集。" + [project.name, project.activeGate, project.genre, project.tier].join(" · "),
         "只按本集已知信息写作，不得把其他人物的认知当作本角色已知。倒叙按剧情时间核对。",
-        "本集故事卡", card,
-        "故事卡明确对应的原文章节", sourceFor(source, card ?? ""),
-        "本集可用正典", episodeCanon(canon, no, [card, ep?.body].join("\n")),
-        "前集（开头承接其结尾）",
-        episodes.find(e => e.no === no - 1)?.body,
-        "当前正文",
-        ep?.body,
+        ...sources.filter(s => s.id !== "selection").map(s => s.label + "\n" + s.text),
     ].join("\n");
     if (action === "audit") {
         requireValid(ep, "本集尚无正文");
@@ -416,6 +454,7 @@ async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input,
             : "仅输出目标集完整正文。",
     ].join("\n");
     const cleaned = (await model(prompt)).trim().replace(/^\x60{3}(?:markdown|md)?\s*|\s*\x60{3}$/gi, "");
+    if (input.writerKey !== undefined) await verifyWriter();
     const newline = (original || text).includes("\r\n") ? "\r\n" : "\n";
     const raw = (input.range ? cleaned : normalizeCandidate(cleaned, no)).replace(/\r?\n/g, newline);
     requireValid(raw.trim(), "模型返回为空，原文已保留");

@@ -342,6 +342,7 @@ export interface RewriteWork {
 }
 
 export interface ScriptCandidate {
+    writerKey?: string;
     id: string;
     projectId: string;
     no: number;
@@ -374,4 +375,22 @@ export function scheduleTargets(goal: EpisodeSchedule["goal"], from: number, to:
     if (goal === "draft") for (const ep of episodes) excluded.add(ep.no);
     return (goal === "draft" ? cards : episodes).map(e => e.no)
         .filter(no => no >= from && no <= to && !excluded.has(no));
+}
+
+export interface WriterSource {
+    id: string;
+    label: string;
+    text: string;
+}
+
+export interface WriterTurn {
+    scope: string;
+    question: string;
+    answer: string;
+    citations: { id: string; quote: string }[];
+}
+
+export interface WriterResult {
+    sources: WriterSource[];
+    turn?: WriterTurn;
 }

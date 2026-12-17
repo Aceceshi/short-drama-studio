@@ -23,7 +23,7 @@ function requireReady(ok: unknown, message: string): asserts ok {
 }
 
 /** Never move a human gate or infer spending approval from a writing request. */
-function writingGate(project: DramaProjectState) {
+export function writingGate(project: DramaProjectState) {
     const gate = project.activeGate;
     requireReady(!project.upstreamReadOnly && !project.d3Enabled && gate !== "G8",
         "已到制作与消费授权节点，请人工确认");
