@@ -22,3 +22,7 @@ The first increment covers G8 packaging and text calls. Package validation alone
 ## 2A review desk
 
 Filter local, AI and G4 findings by source, episode, severity and status. Select the exact passage or identify episode, ambiguous quote and script-wide scope explicitly. Retain a deduplicated repair queue across filters and panel changes during editing. Only an explicit model action creates candidates. Locking, saving and rechecking must never apply a candidate or approve a gate.
+
+## 2B candidate lifecycle
+
+Keep one pending candidate per project and episode in the CLI workspace. Refresh, reopen, compare or reject without a model call. Explicit adoption saves a revision. Support sequential adoption of unchanged siblings and per-episode history recovery. Refuse stale, locked, foreign or conflicting writes. Keep unaffected bytes intact.
