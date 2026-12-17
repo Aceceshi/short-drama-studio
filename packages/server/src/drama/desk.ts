@@ -56,6 +56,51 @@ function continuityBlocks(canon: string, text: string) {
     return report.blocks ?? [];
 }
 
+function normalizeCandidate(raw: string, no: number) {
+    const lines = raw
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map((line) => {
+            let s = line.trimEnd();
+            s = s.replace(/^(\s*)[-*•]\s+(?=(?:人物\s*[:：]|[△▲●]|\d+\s*[-—－]\s*\d+|场景\s*[:：]|内景|外景))/, "$1");
+            s = s.replace(/^(\s*)\*\*([^*\n]+)\*\*(\s*[:：]?)/, "$1$2$3");
+            s = s.replace(/^(\s*)出场人物\s*[:：]/, "$1人物：");
+            return s;
+        });
+    const tailEnd = new RegExp(`^[ \\t]*#{0,3}[ \\t]*[（(【\\[]?第[ \\t]*${no}[ \\t]*集[ \\t]*(?:完|结束|终|完结|[（(](?:完|结束|终|完结)[）)])[）)】\\]]?[。.！!]*[ \\t]*$`);
+    while (lines.length && (!lines[lines.length - 1].trim() || tailEnd.test(lines[lines.length - 1]))) lines.pop();
+    return lines.join("\n").trim();
+}
+
+function formatIssueTask(i: ReturnType<typeof inspectScript>[number]["issues"][number]) {
+    switch (i.code) {
+        case "words":
+            return `- [整集字数/${i.level}] ${i.reason}。请通过补充具体冲突动作与短促对白将本集有效汉字（动作+台词+独白中的汉字）调整到建议区间内。`;
+        case "bracket":
+            return `- [整集表演提示/${i.level}] ${i.reason}。请为全集至少 70% 的对白行加上简短括号表演提示，格式如 角色名（冷笑）：台词。`;
+        case "colloquial":
+            return `- [整集口语感/${i.level}] ${i.reason}。请在全集至少 25% 的对白行中自然融入符合角色口吻的口语语气词（如 呢、吧、呀、嘛、呗、啦、哈、啥、咋、哦）。`;
+        case "punch":
+            return `- [整集情绪张力/${i.level}] ${i.reason}。请让全集至少一半对白行以问号/感叹号收尾，或带有明确情绪表演提示（如 怒、厉声、震惊、哽咽）。`;
+        case "switch":
+            return `- [整集对白换手/${i.level}] ${i.reason}。请穿插对手反击或打断，减少同角色连续独说，使换手率达到 75% 以上。`;
+        case "action":
+            return `- [整集动作比例/${i.level}] ${i.reason}。请保持全集 △ 动作行数量在对白+独白总行数的 50%–140% 之间。`;
+        case "os":
+            return `- [整集独白占比/${i.level}] ${i.reason}。请将部分独白改为可拍动作或直接对白，使独白占比不超过 35%。`;
+        case "roster":
+            return `- [L${i.line} 人物表/${i.level}] ${i.reason}（原行：${i.excerpt}）。请将该发言角色名补进本场「人物：」行，或给场外声音标（画外）。`;
+        case "longLine":
+            return `- [L${i.line} 单句过长/${i.level}] ${i.reason}（原行：${i.excerpt}）。请用标点拆短，确保每个分句不超过 15 字。`;
+        case "longRow":
+            return `- [L${i.line} 整行过长/${i.level}] ${i.reason}（原行：${i.excerpt}）。请精简或拆分，确保单行台词去空白后不超过 25 字。`;
+        case "abstract":
+            return `- [L${i.line} 不可拍描写/${i.level}] ${i.reason}（原行：${i.excerpt}）。请改为镜头可见的动作、表情或道具变化，禁止抽象心理/气氛描写。`;
+        default:
+            return `- [L${i.line}/${i.level}] ${i.reason}（原行：${i.excerpt}）。修复要求：${i.advice}。`;
+    }
+}
+
 export async function desk(
     store: DramaWorkspaceStore,
     id: string,
@@ -219,10 +264,33 @@ export async function desk(
         );
     const prompt = [
         context,
-        "保留姓名、身份关系、认知、事件和既有格式。V22 独立标题 # 第 N 集，N-1 日 内 地点，下一行人物：，△动作，姓名：短台词。禁止时间码、旧名、解释和代码围栏。",
+        issues.length
+            ? "保留主线剧情、姓名、身份关系、认知与核心伏笔；允许为修复下列体检问题扩写细节、补表演提示与调整台词句式。禁止时间码、旧名、解释、代码围栏、Markdown 加粗（**）和列表符（- / *）。"
+            : "保留姓名、身份关系、认知、事件和既有格式。禁止时间码、旧名、解释、代码围栏、Markdown 加粗（**）和列表符（- / *）。",
+        input.range
+            ? "V22 格式：场头为 N-1 日 内 地点，下一行 人物：，动作以 △ 开头，台词为 姓名：短台词。"
+            : [
+                  `全篇仅在第一行写一次 # 第 ${no} 集，结尾禁止写“第 ${no} 集完”或重复集号标题。`,
+                  "严格按以下 V22 纯文本格式输出：",
+                  `# 第 ${no} 集`,
+                  `${no}-1 日 内 地点名`,
+                  "人物：角色甲、角色乙",
+                  "△ 可拍摄动作描写。",
+                  "角色甲（表演提示）：短台词。",
+              ].join("\n"),
         project.tier === "1min" ? "目标450–580有效汉字，1–2场。" : "按两分钟专项审批节奏。",
         input.instruction,
-        ...issues.map((i) => [i.line, i.excerpt, i.reason, i.advice].join(" ")),
+        ...(issues.length
+            ? [
+                  "=== 必须逐条彻底修复的体检问题（优先消除 BLOCK / ERROR / WARNING） ===",
+                  ...issues.map(formatIssueTask),
+                  "=== 防回退红线（修复时必须同时守住，不得引入新扣分） ===",
+                  "1. 每句台词按标点切分不超过 15 字，单行台词去空白不超过 25 字。",
+                  "2. 动作行（△）只写镜头可见行为，禁止使用“空气、气氛、氛围、沉默、心中、内心、感到、情绪低落/复杂”等抽象词。",
+                  "3. 全集 △ 动作行数量保持在对白与独白总行数的 50%–140% 之间。",
+                  "4. 本场所有发言角色均须写入本场「人物：」行（不含场外/画外声音）。",
+              ]
+            : []),
         input.range
             ? "只返回以下选区的替换文本，不重复前后文。选区起止 " +
               start +
@@ -232,18 +300,29 @@ export async function desk(
               original.slice(start, end)
             : "仅输出目标集完整正文。",
     ].join("\n");
-    const raw = (await model(prompt)).trim().replace(/^\x60{3}(?:markdown|md)?\s*|\s*\x60{3}$/gi, "");
+    const cleaned = (await model(prompt)).trim().replace(/^\x60{3}(?:markdown|md)?\s*|\s*\x60{3}$/gi, "");
+    const raw = input.range ? cleaned : normalizeCandidate(cleaned, no);
     requireValid(raw.trim(), "模型返回为空，原文已保留");
     const body = original.slice(0, start) + raw + original.slice(end);
-    const parts = indexed(body);
+    let parts;
+    try {
+        parts = indexed(body);
+    } catch (e) {
+        const detail = e instanceof Error ? e.message.replace(/^Error:\s*/, "") : String(e);
+        throw new DramaGateError("EPISODE_ORDER", "模型返回的候选稿集号异常，未采用（" + detail + "）", 422);
+    }
     requireValid(parts.length === 1 && parts[0].no === no && parts[0].start === 0, "模型返回的集号或范围错误，未采用");
     const tokens = tokenize(body);
-    if (!input.range)
-        requireValid(
-            ["scene", "roster", "action", "dialog"].every((k) => tokens.some((t) => t.kind === k)) &&
-                body.replace(/\s/g, "").length >= 200,
-            "候选稿过短或缺少场头、人物、动作、台词，原稿保留",
-        );
+    if (!input.range) {
+        const missing: string[] = [];
+        if (!tokens.some((t) => t.kind === "scene")) missing.push("场头（如 " + no + "-1 日 内 地点）");
+        if (!tokens.some((t) => t.kind === "roster")) missing.push("人物行（需以 人物： 开头）");
+        if (!tokens.some((t) => t.kind === "action")) missing.push("动作行（需以 △ 开头）");
+        if (!tokens.some((t) => t.kind === "dialog")) missing.push("台词行（姓名：台词）");
+        const chars = body.replace(/\s/g, "").length;
+        if (chars < 200) missing.push("正文不足200字（当前 " + chars + " 字）");
+        requireValid(!missing.length, "模型返回的候选稿未通过校验：缺少" + missing.join("、") + "，原稿保留");
+    }
     const result = inspectScript(replaceEpisode(text, no, body), project.tier, project.genre).find((e) => e.no === no)!;
     return { body, checks: result.issues.filter((i) => i.level === "BLOCK" || i.level === "ERROR") };
 }

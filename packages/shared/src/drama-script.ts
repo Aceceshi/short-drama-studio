@@ -214,6 +214,7 @@ export function inspectScript(script: string, tier: string, genre: string) {
                     .slice(1)
                     .join("")
                     .split(/[，,、\s]+/)
+                    .map((n) => n.replace(/[（(][^）)]*[）)]$/g, "").trim())
                     .filter(Boolean);
                 roster.forEach((n) => cast.add(n));
             } else if (opening && l.kind !== "entrance") {

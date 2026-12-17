@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fixes, type Issue, inspectScript } from "@infinite-canvas/shared/drama-script";
 import type { Desk } from "./use-script";
 export type Report = ReturnType<typeof inspectScript>;
@@ -15,6 +15,9 @@ export function IssuePanel({
     toggle,
     run,
     busy,
+    running,
+    runningText,
+    episodeFilter,
 }: {
     data: Desk;
     issues: Issue[];
@@ -22,6 +25,9 @@ export function IssuePanel({
     toggle: (i: Issue) => void;
     run: (i: Issue[]) => void;
     busy: boolean;
+    running?: boolean;
+    runningText?: string;
+    episodeFilter?: number;
 }) {
     const [code, setCode] = useState(""),
         [level, setLevel] = useState(""),
@@ -29,6 +35,12 @@ export function IssuePanel({
     const [from, setFrom] = useState(""),
         [to, setTo] = useState("");
     const [selected, setSelected] = useState<string[]>([]);
+    useEffect(() => {
+        if (episodeFilter === undefined) return;
+        const v = episodeFilter > 0 ? String(episodeFilter) : "";
+        setFrom(v);
+        setTo(v);
+    }, [episodeFilter]);
     const list = [...issues, ...data.resolved].filter(
         (i) =>
             (!code || i.code === code) &&
@@ -105,7 +117,7 @@ export function IssuePanel({
                 </button>
             </div>
             <button className={primary + " w-full"} disabled={!count || busy} onClick={() => run(chosen)}>
-                优化 {chosen.length} 项 · {count} 集 · 预计 {count} 次调用
+                {running ? runningText || "优化中…" : `优化 ${chosen.length} 项 · ${count} 集 · 预计 ${count} 次调用`}
             </button>
             <div className="text-muted-foreground">共 {list.length} 项，跳过已锁定集。解决记录仅供对照。</div>
             {list.map((i, index) => (
@@ -308,23 +320,40 @@ export function Diff({ before, after, data }: { before: string; after: string; d
     return (
         <div className="overflow-auto text-sm leading-7">
             <div className="grid grid-cols-2 gap-2">
-                {checks.map((e, i) => (
-                    <div key={i}>
-                        <strong>
-                            {i ? "修改后" : "原稿"} · {e ? e.score + " 分 / " + e.issues.length + " 项" : "无分集"}
-                        </strong>
-                        {e && (
-                            <details className="text-xs">
-                                <summary>查看体检</summary>
-                                {e.issues.map((j) => (
-                                    <p key={j.id}>
-                                        {j.level} L{j.line} {j.reason}
-                                    </p>
-                                ))}
-                            </details>
-                        )}
-                    </div>
-                ))}
+                {checks.map((e, i) => {
+                    const delta = i && checks[0] && e ? e.score - checks[0].score : 0;
+                    return (
+                        <div key={i}>
+                            <strong>
+                                {i ? "修改后" : "原稿"} · {e ? e.score + " 分 / " + e.issues.length + " 项" : "无分集"}
+                                {i && checks[0] && e && (
+                                    <span
+                                        className={
+                                            " ml-1 " +
+                                            (delta > 0
+                                                ? "text-emerald-500"
+                                                : delta < 0
+                                                  ? "text-destructive"
+                                                  : "text-muted-foreground")
+                                        }
+                                    >
+                                        ({delta > 0 ? "+" + delta : delta} 分)
+                                    </span>
+                                )}
+                            </strong>
+                            {e && (
+                                <details className="text-xs">
+                                    <summary>查看体检</summary>
+                                    {e.issues.map((j) => (
+                                        <p key={j.id}>
+                                            {j.level} L{j.line} {j.reason}
+                                        </p>
+                                    ))}
+                                </details>
+                            )}
+                        </div>
+                    );
+                })}
             </div>
             {rows.map(([a, b], i) => (
                 <div key={i} className="grid grid-cols-2 whitespace-pre-wrap break-words">

@@ -52,17 +52,23 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
         [id],
     );
     async function run(tasks?: Work[]) {
-        if (!data || active.current) return;
+        if (!data || active.current) return { ok: false, done: 0, failed: 0 };
         if (tasks) {
-            if (!model) return fail("请先选择文本模型");
+            if (!model) {
+                fail("请先选择文本模型");
+                return { ok: false, done: 0, failed: 0 };
+            }
             left.current = tasks.filter((w) => w.audit || !data.locked.includes(w.no));
             base.current = data.base;
             selection.current = model;
             setFailed({});
             setTotal(left.current.length);
-        } else if (base.current !== data.base) return fail("正文已变化，请重新选择问题");
+        } else if (base.current !== data.base) {
+            fail("正文已变化，请重新选择问题");
+            return { ok: false, done: 0, failed: 0 };
+        }
         const work = left.current;
-        if (!work.length) return;
+        if (!work.length) return { ok: false, done: 0, failed: 0 };
         active.current = true;
         stop.current = false;
         pause.current = false;
@@ -70,6 +76,8 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
         setRunning(true);
         setPending([...work]);
         fail("");
+        let done = 0,
+            failedCount = 0;
         try {
             while (work.length && !pause.current && !stop.current) {
                 const w = work[0];
@@ -97,6 +105,7 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                             },
                         ]);
                     }
+                    done++;
                     work.shift();
                     setPending([...work]);
                     setFailed((old) => {
@@ -105,6 +114,7 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                         return next;
                     });
                 } catch (e) {
+                    failedCount++;
                     if (!stop.current) setFailed({ [w.no]: message(e) });
                     break;
                 }
@@ -113,6 +123,7 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
             active.current = false;
             setRunning(false);
         }
+        return { ok: done > 0, done, failed: failedCount };
     }
     return { run, control, running, paused, pending, total, failed, candidates, setCandidates, audits };
 }

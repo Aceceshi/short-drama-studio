@@ -81,6 +81,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const [query, setQuery] = useState(""),
         [filter, setFilter] = useState("");
     const [tab, setTab] = useState<(typeof tabs)[number]>("AI 编剧");
+    const [issueScope, setIssueScope] = useState<number>();
     const [command, setCommand] = useState(commands[0]),
         [instruction, setInstruction] = useState("");
     const [view, setView] = useState<"编辑" | "候选" | "版本">("编辑");
@@ -165,6 +166,13 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const words = report.reduce((s, e) => s + e.words, 0);
     const done = report.filter((e) => e.dialog + e.actions + e.os > 0).length;
     const pending = issues.filter((i) => !i.ignored);
+    const epPending = pending.filter((i) => i.no === no);
+    function openIssues(targetNo = 0) {
+        setRight(true);
+        if (window.innerWidth < 900) setLeft(false);
+        setTab("体检");
+        setIssueScope(targetNo);
+    }
     const first = numbers.find((n) => !report.some((e) => e.no === n)) ?? numbers.at(-1) ?? 1;
     const readOnly = project.upstreamReadOnly || Object.values(project.gates).some((g) => g.status === "ESCALATED");
     const canGenerate = !blocked && !readOnly && !locked && !!model;
@@ -193,7 +201,8 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         if (window.innerWidth < 1150) setRight(false);
         setNo(n);
         setFull(false);
-        setView("编辑");
+        const keepCandidate = view === "候选" && !start && !end && jobs.candidates.some((c) => c.no === n);
+        if (!keepCandidate) setView("编辑");
         setRange(undefined);
         focus.current = { start, end };
         setRevision((x) => x + 1);
@@ -222,18 +231,26 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         if (!tasks.length || blocked) return;
         setNotice("");
         setRange(undefined);
-        await jobs.run(tasks);
-        if (!tasks[0].audit) {
-            setView("候选");
-            setNo(tasks[0].no);
-            setFull(false);
+        const res = await jobs.run(tasks);
+        if (res.ok) {
+            const failNote = res.failed ? `，另有 ${res.failed} 集失败` : "";
+            if (!tasks[0].audit) {
+                setView("候选");
+                setNo(tasks[0].no);
+                setFull(false);
+                setNotice(`已完成 ${res.done} 集优化${failNote}，请在下方对比后点击「采用」`);
+            } else {
+                setNotice(`已完成 ${res.done} 集语义审稿${failNote}`);
+            }
         }
     }
     function optimize(entries: Issue[]) {
         void run(
             [...new Set(entries.map((i) => i.no))].map((n) => ({
                 no: n,
-                instruction: "仅修复所选问题，保留其他台词和剧情。" + instruction,
+                instruction:
+                    "按体检问题清单逐条彻底修复，保留主线剧情与核心伏笔。" +
+                    (instruction.trim() ? "补充要求：" + instruction.trim() : ""),
                 ids: entries.filter((i) => i.no === n).map((i) => i.id),
             })),
         );
@@ -384,7 +401,10 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                         {words} 有效汉字 · 集均 {done ? Math.round(words / done) : "—"}
                     </span>
                     <span>
-                        锁定 {info.locked.length} · 待处理 {pending.length}
+                        锁定 {info.locked.length} ·{" "}
+                        <button className="underline-offset-2 hover:text-foreground hover:underline" onClick={() => openIssues(0)}>
+                            待处理 {pending.length}
+                        </button>
                     </span>
                     <span>
                         任务 {currentStatus}
@@ -409,7 +429,20 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                         </>
                     )}
                     {!jobs.running && current && (
-                        <button className={btn} disabled={blocked} onClick={() => void jobs.run()}>
+                        <button
+                            className={btn}
+                            disabled={blocked}
+                            onClick={() =>
+                                void jobs.run().then((res) => {
+                                    if (res.ok && !current.audit) {
+                                        setView("候选");
+                                        setNo(current.no);
+                                        setFull(false);
+                                        setNotice(`已完成 ${res.done} 集优化，请在下方对比后点击「采用」`);
+                                    }
+                                })
+                            }
+                        >
                             {jobs.failed[current.no] ? "重试失败项并继续" : "继续任务"}
                         </button>
                     )}
@@ -498,7 +531,11 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             {numbers.map((n) => {
                                 const e = report.find((r) => r.no === n),
                                     lock = info.locked.includes(n),
-                                    count = pending.filter((i) => i.no === n).length;
+                                    epIssues = pending.filter((i) => i.no === n),
+                                    count = epIssues.length;
+                                const issueTip = epIssues.length
+                                    ? epIssues.slice(0, 4).map((i) => `${i.level} L${i.line}: ${i.reason}`).join("\n")
+                                    : undefined;
                                 const status =
                                     jobs.running && current?.no === n
                                         ? "生成中"
@@ -525,6 +562,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                 return (
                                     <button
                                         key={n}
+                                        title={issueTip}
                                         className={
                                             "block w-full space-y-1 border-b px-3 py-2.5 text-left hover:bg-accent " +
                                             (n === no ? "bg-primary/10" : "")
@@ -601,7 +639,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             {locked ? "解锁" : "锁定"}
                         </button>
                         <button
-                            className={btn}
+                            className={jobs.candidates.length && view === "编辑" ? primary : btn}
                             disabled={!jobs.candidates.length && view === "编辑"}
                             onClick={() => setView(view === "编辑" ? "候选" : "编辑")}
                         >
@@ -615,6 +653,62 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                         <pre className="max-h-40 overflow-auto whitespace-pre-wrap border-b bg-muted/30 p-3 font-sans leading-6">
                             {card?.body || "本集尚无故事卡"}
                         </pre>
+                    )}
+                    {jobs.running && (
+                        <div className="flex flex-wrap items-center gap-2 border-b bg-primary/10 px-4 py-2 text-foreground">
+                            <span>
+                                {jobs.paused ? "已暂停" : "正在" + (current?.audit ? "审稿" : "生成/优化")}第 {current?.no ?? no} 集 · 已完成{" "}
+                                {jobs.total - jobs.pending.length} / {jobs.total}
+                            </span>
+                            {jobs.total > 0 && (
+                                <progress
+                                    className="h-2 w-28 accent-primary"
+                                    max={jobs.total}
+                                    value={jobs.total - jobs.pending.length}
+                                />
+                            )}
+                            <button className={btn + " ml-auto"} onClick={() => void jobs.control(jobs.paused ? "resume" : "pause")}>
+                                {jobs.paused ? "继续" : "暂停"}
+                            </button>
+                            <button className={btn} onClick={() => void jobs.control("stop")}>
+                                停止
+                            </button>
+                        </div>
+                    )}
+                    {!jobs.running && view !== "候选" && jobs.candidates.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 border-b bg-primary/10 px-4 py-2 text-foreground">
+                            <span>
+                                已有 {jobs.candidates.length} 集优化候选稿待审核（采用前原稿保留）
+                            </span>
+                            <button
+                                className={primary + " ml-auto"}
+                                onClick={() => {
+                                    if (!candidate) setNo(jobs.candidates[0].no);
+                                    setView("候选");
+                                    setFull(false);
+                                }}
+                            >
+                                查看候选对比
+                            </button>
+                            <button
+                                className={btn}
+                                disabled={blocked || readOnly}
+                                onClick={() => void accept(jobs.candidates)}
+                            >
+                                全部采用
+                            </button>
+                        </div>
+                    )}
+                    {!jobs.running && view === "编辑" && !full && epPending.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2 text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate">
+                                第 {no} 集存在 {epPending.length} 项问题：{epPending.slice(0, 2).map((i) => i.reason).join("；")}
+                                {epPending.length > 2 ? "…" : ""}
+                            </span>
+                            <button className={btn + " shrink-0 text-foreground"} onClick={() => openIssues(no)}>
+                                查看本集全部 {epPending.length} 项
+                            </button>
+                        </div>
                     )}
                     {view === "编辑" ? (
                         <>
@@ -669,7 +763,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                 <button
                                     className={primary}
                                     disabled={!canGenerate || (!ep && !card)}
-                                    onClick={() => void run([{ no, instruction: "重写整集 " + instruction }])}
+                                    onClick={() => void run([{ no, instruction: (ep ? "重写整集 " : "根据本集故事卡首次生成完整正文 ") + instruction }])}
                                 >
                                     {ep ? "重写" : "生成"}第 {no} 集
                                 </button>
@@ -781,7 +875,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                         <div className="grid grid-cols-3 gap-1 border-b p-2">
                             {tabs.map((k) => (
                                 <button key={k} className={k === tab ? primary : btn} onClick={() => setTab(k)}>
-                                    {k}
+                                    {k === "体检" && pending.length > 0 ? `${k} ${pending.length}` : k}
                                 </button>
                             ))}
                         </div>
@@ -812,8 +906,13 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                     onClick={() => {
                                         if (window.innerWidth < 1150) setRight(false);
                                         void run([{ no, range: ep ? range : undefined,
-                                            instruction: (ep ? command : "重写整集 " + command) + " " + instruction }]);
-                                    }}>生成候选稿 · 1 次调用</button>
+                                            instruction: (ep
+                                                ? command
+                                                : "根据本集故事卡首次生成完整正文" + (command === "自定义" ? "" : "，侧重" + command)) +
+                                                (instruction.trim() ? "。" + instruction.trim() : "") }]);
+                                    }}>
+                                    {jobs.running ? `正在生成第 ${current?.no ?? no} 集…` : "生成候选稿 · 1 次调用"}
+                                </button>
                                 <p className="text-muted-foreground">在中间对比候选，采用前保留原稿。</p>
                             </div>}
                             {tab === "素材" && <div className="space-y-3">
@@ -847,6 +946,13 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                         toggle={(i) => void mutate({ action: "ignore", issue: i.id })}
                                         run={optimize}
                                         busy={blocked || readOnly}
+                                        running={jobs.running}
+                                        runningText={
+                                            current
+                                                ? `正在优化第 ${current.no} 集（${jobs.total - jobs.pending.length}/${jobs.total}）…`
+                                                : "优化中…"
+                                        }
+                                        episodeFilter={issueScope}
                                     />
                                 </>
                             )}
