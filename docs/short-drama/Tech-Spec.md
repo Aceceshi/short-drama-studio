@@ -96,3 +96,13 @@ Use POST desk actions schedule, step and clearSchedule. Persist one schedule in 
 Reuse project exclusivity and task cancellation. The browser drives steps while open. Pause at the next boundary, stop via abort and reject late output. Errors leave the cursor retryable. Reload displays progress and requires confirmation before another call. Restrict dispatch to active G4 after G3 or G6 after G5. Stop for reconciliation, escalation, missing special approval, finalization, production and spend authorization. No automatic gate transitions or spending consent.
 
 Verify with offline model callbacks and browser interception. Lock 3 of 4, stop during 2, release delayed response, restart, retry 2 then 4 only. Verify pause, error, stale cursor/base, model mismatch, approval and production barriers, both viewport sizes and existing regressions.
+
+## 2D episode materials contract
+
+The existing Canon Markdown is authoritative. Append a versioned materials table through the existing snapshot and gate checks. Each row stores a stable ID, kind, effective episode, name, aliases, detail, story time, holder or knower, optional media ID, track/file reference and ledger ID. Later entries for an ID take effect from their episode, with the last edit winning ties. No prior row, media, script, shot or canvas is rewritten. A missing table means no entries.
+
+POST desk load includes materials and structured ledger information. materialPreview and materialSave require saved script base, Canon digest and one validated draft. Preview computes the effective interval, old and new name or alias matches in cards and script, and pack references by active path, track and file. Save additionally requires the current preview fingerprint and must recompute it before writing. Reject stale, foreign, invalid, frozen and read-only changes. Never use user-provided labels as paths.
+
+Episode generation, audit and schedule use the same as-of selection. Include the current card, previous and current episode, explicitly mapped source chapters and visible facts. Do not pass undated outlines, global summaries, raw future ledger text, unrestricted asset prompts or next episodes. Batch writing uses facts visible at the start of the batch. Whole-project planning and editorial review retain their respective scopes.
+
+Verify a flashback, alias and ownership change, late identity and recovery, unlinked legacy files, both tracks, stale preview, gate restrictions, unchanged media and actual model inputs via isolated callbacks. Check desktop and narrow screen.

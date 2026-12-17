@@ -30,3 +30,7 @@ Keep one pending candidate per project and episode in the CLI workspace. Refresh
 ## 2C creation schedule
 
 In the writing desk, choose guided (one episode per confirmation) or automatic (sequential), a goal (draft missing episodes from cards or revise existing episodes), an inclusive range and the current text model. Preview eligible episodes and call count. Skip locks and existing candidates. Save candidates only. A pause finishes the current episode. Stop discards a late model response and retains the current episode for explicit continuation. Never resume on load or pass an approval, finalization or spend boundary.
+
+## 2D project materials
+
+In the desk materials panel, inspect what is known at the selected episode. Record characters, locations, props, voices, knowledge and foreshadowing with effective episodes. Link existing media and track references without modifying them. Preview affected episodes and actual prompt packs before explicitly saving a revision. Keep prior episode views and existing Canon gates intact.
