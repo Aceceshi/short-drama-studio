@@ -26,3 +26,7 @@ Filter local, AI and G4 findings by source, episode, severity and status. Select
 ## 2B candidate lifecycle
 
 Keep one pending candidate per project and episode in the CLI workspace. Refresh, reopen, compare or reject without a model call. Explicit adoption saves a revision. Support sequential adoption of unchanged siblings and per-episode history recovery. Refuse stale, locked, foreign or conflicting writes. Keep unaffected bytes intact.
+
+## 2C creation schedule
+
+In the writing desk, choose guided (one episode per confirmation) or automatic (sequential), a goal (draft missing episodes from cards or revise existing episodes), an inclusive range and the current text model. Preview eligible episodes and call count. Skip locks and existing candidates. Save candidates only. A pause finishes the current episode. Stop discards a late model response and retains the current episode for explicit continuation. Never resume on load or pass an approval, finalization or spend boundary.
