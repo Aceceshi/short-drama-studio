@@ -23,12 +23,12 @@ export async function rebuildStoryboard(
         const inputs = new Set(graph.connections.filter(edge => edge.toNodeId === video?.toNodeId).map(edge => edge.fromNodeId));
         return graph.nodes.flatMap(node => {
             if (!inputs.has(node.id) || !node.id.startsWith("drama-asset-")) return [];
-            const file = node.metadata?.dramaAssetFile ?? node.title?.split(/资产[图出]图：@/)[1];
+            const file = node.metadata?.dramaAssetFile ?? node.title?.match(/^资产(?:出)?图：@(.+)$/)?.[1];
             return typeof file === "string" && file ? ["@" + file] : [];
         });
     });
     const selected = downstreamPromptNodes.map((shot, index) =>
-        `第 ${episodePrompts.indexOf(shot) + 1} 镜：${shot.metadata?.content || "新增镜头，请衔接前后剧情"}\n本镜可引用：${references[index].join("、") || "无"}`);
+        `第 ${episodePrompts.indexOf(shot) + 1} 镜：${linkedText(shot.metadata?.content || "新增镜头，请衔接前后剧情", references[index])}\n本镜可引用：${references[index].join("、") || "无"}`);
     // 模型按本集镜号顺序回包，这里先把选中镜头排成同一顺序再逐个取用。
     const order = downstreamPromptNodes.map((_, index) => index)
         .sort((a, b) => episodePrompts.indexOf(downstreamPromptNodes[a]) - episodePrompts.indexOf(downstreamPromptNodes[b]));
@@ -37,7 +37,7 @@ export async function rebuildStoryboard(
         packCount === episodePrompts.length
             ? `请将第 ${epNum} 集剧本拆分为 ${packCount} 个连续的 ${duration} 秒视频生成包，按原镜号顺序覆盖全剧本。`
             : `请为第 ${epNum} 集的指定镜头重推提示词，只输出 ${packCount} 个连续的 ${duration} 秒视频生成包。按以下镜号顺序一一输出，不合并或重分配其他镜头剧情。`,
-        ...selected,
+        ...order.map(index => selected[index]),
         `每个包拆分为 5 个 ${duration / 5} 秒镜头（shots 数组长度必须为 5）。`,
         extraInstruction ? `额外修改要求：${extraInstruction}` : "",
         "请只输出合法 JSON 数组（不要输出解释文字），结构如下：",
@@ -94,9 +94,14 @@ function extractStoryboardShot(item: unknown): string {
     return "";
 }
 
+/** Apply the same edge allowlist to old prompts and both model output fields. */
+function linkedText(text: string, references: string[]) {
+    return text.replace(/@[^\s@，。；、：:,;]+\.(?:png|webp|jpe?g)/giu, ref => references.includes(ref) ? ref : "");
+}
+
 function formatStoryboardMarkdown(track: "S" | "J", duration: 15 | 30, visualStyle: string, shots: string[], references: string[]): string {
     const timeSlots = buildTimeSlots(duration);
-    const cleanStyle = visualStyle.replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "").trim()
+    const cleanStyle = linkedText(visualStyle, references).replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符/gi, "").trim()
         || (track === "S" ? "9:16 竖屏电影写实，Seedance 2.0 导演轨运镜，冷暖主辅光层次清晰。" : "9:16 竖屏影视写实风格，冷暖对比布光，浅景深电影质感。");
     const anchors = references.length
         ? references.map(ref => "- " + ref + "：画布参考图")
@@ -107,7 +112,7 @@ function formatStoryboardMarkdown(track: "S" | "J", duration: 15 | 30, visualSty
     for (let i = 0; i < timeSlots.length; i += 1) {
         let shot = shots[i].replace(/Gate|Recycle|Context\s*Pack|TODO|TBD|待补充|占位符|镜头目的[：:]|视频生成执行词[：:]|###\s*(?:景别|机位|构图|画面内容|表演|台词与声音|接戏|布光|镜头目的)/gi, "").trim();
         shot = shot.replace(/^\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?秒[：:]?\s*/, "");
-        shot = shot.replace(/@[^\s@，。；、：:,.;]+\.(?:png|webp|jpe?g)/giu, ref => (references.includes(ref) ? ref : ""));
+        shot = linkedText(shot, references);
         shot = shot.replace(/\s{2,}/g, " ").replace(/^[\s，。；、：:,.;]+|[\s，、：:,;]+$/gu, "");
         if (!shot) throw new Error(`第 ${i + 1} 段缺少画面描述，请重试`);
         if (track === "S") {

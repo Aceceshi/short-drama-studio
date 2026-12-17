@@ -16,7 +16,7 @@ The CLI mounts the shared drama pages. Express serves /api/drama and persists lo
 - Distinguish package validation from actual image and video generation in the workbench. Check that offline packs do not imply real media.
 - Project file listings return a boolean isPlaceholder for each file. Only an exact byte match with the built-in PNG is a known placeholder. A negative match does not certify usable media.
 - Enforce explicit consent for linked D3 image and video requests at local model dispatch. Unrelated canvas projects must retain ordinary generation behavior.
-- POST /api/drama/projects/:id/d3/canvas accepts a string canvasId and returns ok and project. Bind one active canvas per project. Repeat bindings are idempotent. Reject conflicts and block unlinked legacy D3 tasks until reopened from the studio.
+- POST /api/drama/projects/:id/d3/canvas accepts a string canvasId and returns ok and project. Bind one active canvas per project and track using track and previous. Reopen unchanged bindings locally. Reject conflicts and block unlinked legacy D3 tasks until reopened from the studio.
 
 Manual draft promotion and independent canvas storage remain separate concerns.
 
@@ -117,3 +117,9 @@ Verify a flashback, alias and ownership change, late identity and recovery, unli
 ## 2F regression acceptance
 
 Exercise four source modes through story cards and new and legacy fixtures through G8. Check upstream recycle, version restoration, project isolation and source cache preservation. On narrow screens, keep the file list compact and allocate the editor and gate controls their own scrollable rows. At 390 × 844 a story card must show the header and editable body together. Verify CRLF preservation, stage reentry and action access at phone and desktop widths. Keep desktop columns unchanged.
+
+## 3A linked storyboard references
+
+On import, use pack declarations and the explicitly saved keyword rules for the current track. A set of packs without references must not generate default links. On regeneration, resolve the actual video inputs, including legacy image titles when metadata is absent. Filter stale image markers from prior shot text, model style and individual segments, including filenames containing multiple dots. List selected shots in episode order and associate replies with their original node IDs. Keep candidate and revision checks intact.
+
+Verify empty and distinct links, mixed order, S/J re-entry, source change cancellation and explicit replacement. Preserve the old canvas, manual prompt, history, locks and the other track. Use isolated fixtures and model stubs.

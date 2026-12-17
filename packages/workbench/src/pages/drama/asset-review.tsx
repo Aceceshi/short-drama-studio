@@ -30,12 +30,6 @@ export function collectReferences(packs: { packName: string; content: string }[]
         }
         return { name: packName, files, text: content, episode: episodes.get(Math.floor(index / perEpisode) + 1) ?? "" };
     });
-    if (shots.every(shot => !shot.files.size)) {
-        for (const [file, prompt] of [["角色_主角.png", "主角形象参考"], ["场景_主场景.png", "主场景空间参考"]]) {
-            if (!rows.has(file)) rows.set(file, { file, prompt, match: "" });
-            for (const shot of shots) shot.files.add(file);
-        }
-    }
     return { rows: [...rows.values()], shots, suggestions: [...suggestions.values()] };
 }
 
