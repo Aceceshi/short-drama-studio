@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { episodeNumber, inspectScript, replaceEpisode, scriptIndex, type GateReview } from "@infinite-canvas/shared/drama-script";
 import type { AvailableTextModel } from "./api";
 import { useScript, message, post, type Desk, type Version } from "./use-script";
+import { useSchedule, ScheduleSetup, ScheduleProgress } from "./schedule";
 import { useRewrites, type Candidate, type Work } from "./use-rewrites";
 import { reviewFindings, scopeLabel, wholeEpisode, type Finding } from "./review";
 import { Diff, IssuePanel, Statistics, btn, field, primary, percent } from "./script-report";
@@ -56,6 +57,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const [logOpen, setLogOpen] = useState(false);
     const doc = useScript(id),
         { data, text, dirty, saving, setError } = doc;
+    const schedule = useSchedule(data, model, doc.update);
     const jobs = useRewrites(data, model, setError, doc.update);
     const [no, setNo] = useState(() => {
         if (initialEpisode) return initialEpisode;
@@ -116,7 +118,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         [report, jobs.audits, gate, dirty, data?.base]);
     const ep = report.find((e) => e.no === no),
         card = cards.find((e) => e.no === no);
-    const busy = doc.reloading || saving || loading || jobs.running;
+    const busy = doc.reloading || saving || loading || jobs.running || schedule.running;
     const blocked = dirty || busy || !!problem;
     const locked = !!data?.locked.includes(no);
     const candidate = jobs.candidates.find((c) => c.no === no);
@@ -376,7 +378,10 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
             }
         }
     }
-    const currentStatus = jobs.running
+    const plan = info.schedule;
+    const currentStatus = schedule.running ? schedule.status || "调度中"
+        : plan && !current ? (plan.cursor === plan.targets.length ? "调度完成" : "调度暂停")
+        : jobs.running
         ? jobs.paused
             ? "暂停中"
             : "生成中"
@@ -445,7 +450,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                     <span>
                         任务 {currentStatus}
                         {current && " · 第 " + current.no + " 集"}
-                        {jobs.total
+                        {!plan && jobs.total > 0
                             ? " · 完成 " +
                               (jobs.total - jobs.pending.length) +
                               " / " +
@@ -483,6 +488,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                         </button>
                     )}
                 </div>
+                <ScheduleProgress data={info} model={model} controller={schedule} blocked={blocked} />
                 {(doc.error || problem || notice || (current && jobs.failed[current.no])) && (
                     <div
                         role="status"
@@ -759,7 +765,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                     className="min-h-32 w-full flex-1 resize-none bg-background px-[6%] py-6 text-base leading-8 outline-none selection:bg-primary/30 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
                                     value={display}
                                     readOnly={
-                                        readOnly || (!full && locked) || jobs.running || loading || doc.reloading || (saving && !dirty)
+                                        readOnly || (!full && locked) || schedule.running || jobs.running || loading || doc.reloading || (saving && !dirty)
                                     }
                                     onChange={(e) => manual(e.target.value)}
                                     onSelect={(e) => selectText(e.currentTarget)}
@@ -921,6 +927,13 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                     {range ? "已选中正文片段" : ep ? "当前整集正文" : card ? "根据故事卡生成正文" : "请先完成故事卡"}
                                     <br />{model ? model.channelName + " / " + model.model : "请先在顶部选择文本模型"}
                                 </p>
+                                {!info.schedule && <ScheduleSetup data={info} episodes={report} cards={cards}
+                                    blocked={blocked || !model || readOnly || !!current}
+                                    start={setup => {
+                                        if (window.innerWidth < 1150) setRight(false);
+                                        setNotice("");
+                                        void schedule.run(setup);
+                                    }} />}
                                 <div className="grid grid-cols-2 gap-2">
                                     {commands.map(item => <button key={item} aria-pressed={item === command}
                                         onClick={() => setCommand(item)} className={item === command ? primary : btn}>{item}</button>)}
@@ -1089,7 +1102,12 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                 )}
             </div>
             {logOpen && <div className="max-h-36 shrink-0 overflow-auto border-t bg-card p-3">
-                <p>{doc.error || notice || currentStatus}</p>
+                <p>{doc.error || schedule.error || notice || currentStatus}</p>
+                {plan && <p className="break-all">
+                    {plan.gate} · {plan.model.model} · 目标第 {plan.targets.join("、")} 集 · 进度 {plan.cursor}/{plan.targets.length}
+                    {plan.skipped.length > 0 && " · 跳过第 " + plan.skipped.join("、") + " 集"}
+                    {plan.instruction && " · " + plan.instruction}
+                </p>}
                 {jobs.pending.map((job, i) => <p key={i}>第 {job.no} 集 · {jobs.failed[job.no] || (i ? "等待" : currentStatus)}</p>)}
                 {versions.map(v => <p key={v.id}>{new Date(v.at).toLocaleString()} · {v.source} · 第 {v.numbers.join("、")} 集</p>)}
             </div>}

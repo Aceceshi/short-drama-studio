@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
-import { scriptIndex, type Issue, type ScriptCandidate } from "@infinite-canvas/shared/drama-script";
+import { scriptIndex, type Issue, type ScriptCandidate, type EpisodeSchedule } from "@infinite-canvas/shared/drama-script";
 import { requestJson, type DramaProjectState } from "./api";
 
 export interface Version {
@@ -14,6 +14,7 @@ export interface Version {
 export interface Desk {
     project: DramaProjectState;
     candidates: ScriptCandidate[];
+    schedule?: EpisodeSchedule | null;
     text: string;
     base: string;
     cards: string;
