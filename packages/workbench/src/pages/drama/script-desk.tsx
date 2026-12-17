@@ -1,3 +1,4 @@
+import { useWriter, WriterPanel } from "./writer";
 import { materialsAt } from "@infinite-canvas/shared/drama-materials";
 import { Materials } from "./materials";
 import { useNavigate } from "react-router-dom";
@@ -103,6 +104,16 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const [notice, setNotice] = useState(""),
         [loading, setLoading] = useState(false);
     const [range, setRange] = useState<[number, number]>();
+    const [crossEpisode, setCrossEpisode] = useState(false);
+    const invalidSelection = full && crossEpisode;
+    const writer = useWriter(data, no, range, model);
+    const transferred = useRef(false);
+    useEffect(() => {
+        if (transferred.current) {
+            setInstruction("");
+            transferred.current = false;
+        }
+    }, [writer.scope]);
     const editor = useRef<HTMLTextAreaElement>(null);
     const [revision, setRevision] = useState(0);
     const { report, cards, problem } = useMemo(() => {
@@ -124,12 +135,12 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         [report, jobs.audits, gate, dirty, data?.base]);
     const ep = report.find((e) => e.no === no),
         card = cards.find((e) => e.no === no);
-    const busy = doc.reloading || saving || loading || jobs.running || schedule.running;
+    const busy = writer.running || doc.reloading || saving || loading || jobs.running || schedule.running;
     const blocked = dirty || busy || !!problem;
     const locked = !!data?.locked.includes(no);
     const candidate = jobs.candidates.find((c) => c.no === no);
-    const stale = candidate && candidate.base !== data?.base;
-    const canAcceptAll = !blocked && !jobs.candidates.some(c => c.base !== data?.base || data?.locked.includes(c.no));
+    const stale = candidate && (candidate.base !== data?.base || (!!candidate.writerKey && candidate.writerKey !== data?.writerKey));
+    const canAcceptAll = !blocked && !jobs.candidates.some(c => c.base !== data?.base || (c.writerKey && c.writerKey !== data?.writerKey) || data?.locked.includes(c.no));
     const focus = useRef<{ start: number; end: number } | undefined>(undefined);
     useEffect(() => {
         const area = editor.current,
@@ -193,11 +204,14 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     }
     const first = numbers.find((n) => !report.some((e) => e.no === n)) ?? numbers.at(-1) ?? 1;
     const readOnly = project.upstreamReadOnly || Object.values(project.gates).some((g) => g.status === "ESCALATED");
-    const canGenerate = !blocked && !readOnly && !locked && !!model;
     const current = jobs.pending[0];
     const requested = [...new Set(Array.from(instruction.matchAll(/第\s*([〇零一二三四五六七八九十百千万两\d]+)\s*集/g), m => {
         try { return episodeNumber(m[1]); } catch { return 0; }
     }))];
+    const canGenerate = !invalidSelection && !blocked && !readOnly && !locked && !!model;
+    function confirmTarget() {
+        return !requested.some(n => n !== no) || window.confirm("要求中提到了其他集。本次只改第 " + no + " 集，确认生成候选？");
+    }
     const track = project.d3Track ?? "J";
     const assets = materialsAt(info.materials.rows, no).map(row => row.name);
     const duration = project.d3ShotDuration;
@@ -348,6 +362,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         return { id: history!.version.id, projectId: id, no, body, before: ep?.body ?? "", base: info.base, note: "历史版本 " + history?.version.at };
     }
     function selectText(area: HTMLTextAreaElement) {
+        setCrossEpisode(false);
         const { selectionStart: a, selectionEnd: b } = area;
         if (a === b) {
             setRange(undefined);
@@ -366,6 +381,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
             setRange([start - target.start, end - target.start]);
         } else {
             setRange(undefined);
+            setCrossEpisode(true);
             setNotice("选区须在同一集内");
         }
     }
@@ -656,6 +672,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             className={btn}
                             disabled={!!problem && full}
                             onClick={() => {
+                                setCrossEpisode(false);
                                 setFull(problem ? true : !full);
                                 setView("编辑");
                                 setRange(undefined);
@@ -770,7 +787,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                     className="min-h-32 w-full flex-1 resize-none bg-background px-[6%] py-6 text-base leading-8 outline-none selection:bg-primary/30 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
                                     value={display}
                                     readOnly={
-                                        readOnly || (!full && locked) || schedule.running || jobs.running || loading || doc.reloading || (saving && !dirty)
+                                        readOnly || writer.running || (!full && locked) || schedule.running || jobs.running || loading || doc.reloading || (saving && !dirty)
                                     }
                                     onChange={(e) => manual(e.target.value)}
                                     onSelect={(e) => selectText(e.currentTarget)}
@@ -806,14 +823,14 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                 <button
                                     className={btn}
                                     disabled={!ep || !canGenerate || (command === "自定义" && !instruction.trim())}
-                                    onClick={() => void run([{ no, range, instruction: command + " " + instruction }])}
+                                    onClick={() => confirmTarget() && void run([{ no, range, instruction: command + " " + instruction }])}
                                 >
                                     {range ? "修改选区" : "修改整集"}
                                 </button>
                                 <button
                                     className={primary}
                                     disabled={!canGenerate || (!ep && !card)}
-                                    onClick={() => void run([{ no, instruction: (ep ? "重写整集 " : "根据本集故事卡首次生成完整正文 ") + instruction }])}
+                                    onClick={() => confirmTarget() && void run([{ no, instruction: (ep ? "重写整集 " : "根据本集故事卡首次生成完整正文 ") + instruction }])}
                                 >
                                     {ep ? "重写" : "生成"}第 {no} 集
                                 </button>
@@ -929,9 +946,19 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             {tab === "AI 编剧" && <div className="space-y-4">
                                 <h3 className="text-sm font-semibold">第 {no} 集 · 定向创作</h3>
                                 <p className="rounded-md bg-muted p-3 leading-6">
-                                    {range ? "已选中正文片段" : ep ? "当前整集正文" : card ? "根据故事卡生成正文" : "请先完成故事卡"}
+                                    {invalidSelection ? "请在单集内重新选择正文" : range ? "已选中正文片段" : ep ? "当前整集正文" : card ? "根据故事卡生成正文" : "请先完成故事卡"}
                                     <br />{model ? model.channelName + " / " + model.model : "请先在顶部选择文本模型"}
                                 </p>
+                                <WriterPanel writer={writer} blocked={invalidSelection || blocked || (!ep && !card)} modelReady={!!model}
+                                    target={project.name + " · " + project.activeGate + " · 第 " + no + " 集" + (range ? "选区" : "")}
+                                    btn={btn} field={field}
+                                    transfer={readOnly || locked ? undefined : answer => {
+                                        if (instruction && !window.confirm("替换当前创作要求？")) return;
+                                        transferred.current = true;
+                                        setCommand("自定义");
+                                        setInstruction(answer);
+                                        document.querySelector<HTMLTextAreaElement>('[aria-label="创作要求"]')?.focus();
+                                    }} />
                                 {!info.schedule && <ScheduleSetup data={info} episodes={report} cards={cards}
                                     blocked={blocked || !model || readOnly || !!current}
                                     start={setup => {
@@ -957,6 +984,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                 <button className={primary + " w-full"}
                                     disabled={!canGenerate || (!ep && !card) || (command === "自定义" && !instruction.trim())}
                                     onClick={() => {
+                                        if (!confirmTarget()) return;
                                         if (window.innerWidth < 1150) setRight(false);
                                         void run([{ no, range: ep ? range : undefined,
                                             instruction: (ep

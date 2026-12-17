@@ -13,6 +13,7 @@ export interface Version {
     numbers: number[];
 }
 export interface Desk {
+    writerKey: string;
     materials: MaterialBook;
     project: DramaProjectState;
     candidates: ScriptCandidate[];

@@ -74,7 +74,7 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                         return next;
                     });
                     const res = await post<{ body: string; audit: Audit[]; base: string }>(data.project.id, {
-                        ...w,
+                        ...w, projectId: data.project.id, writerKey: data.writerKey,
                         model: selection.current,
                         action: w.audit ? "audit" : "generate",
                         base: data.base,
@@ -84,7 +84,7 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                     if (w.audit) setAudits((old) => ({ ...old, [w.no]: { items: res.audit, base: data.base } }));
                     else {
                         const result = await post<Pick<Desk, "candidates">>(data.project.id, {
-                            action: "candidate", projectId: data.project.id, base: data.base, no: w.no,
+                            action: "candidate", writerKey: data.writerKey, projectId: data.project.id, base: data.base, no: w.no,
                             previous: candidates.find(c => c.no === w.no)?.id ?? null,
                             body: res.body, work: w, note: w.instruction, model: selection.current,
                         });
