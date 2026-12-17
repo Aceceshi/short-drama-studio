@@ -2,10 +2,11 @@ import { useNavigate } from "react-router-dom";
 import { StudioNav } from "./studio-nav";
 import type { GateId } from "./api";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { episodeNumber, inspectScript, replaceEpisode, scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
+import { episodeNumber, inspectScript, replaceEpisode, scriptIndex, type GateReview } from "@infinite-canvas/shared/drama-script";
 import type { AvailableTextModel } from "./api";
 import { useScript, message, post, type Desk, type Version } from "./use-script";
 import { useRewrites, type Candidate, type Work } from "./use-rewrites";
+import { reviewFindings, scopeLabel, wholeEpisode, type Finding } from "./review";
 import { Diff, IssuePanel, Statistics, btn, field, primary, percent } from "./script-report";
 
 const commands = [
@@ -81,6 +82,11 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const [query, setQuery] = useState(""),
         [filter, setFilter] = useState("");
     const [tab, setTab] = useState<(typeof tabs)[number]>("AI 编剧");
+    const [gate, setGate] = useState<GateReview>();
+    const [checkingGate, setCheckingGate] = useState(false);
+    const [gateError, setGateError] = useState("");
+    const [queue, setQueue] = useState<string[]>([]);
+    useEffect(() => setQueue([]), [data?.base]);
     const [issueScope, setIssueScope] = useState<number>();
     const [command, setCommand] = useState(commands[0]),
         [instruction, setInstruction] = useState("");
@@ -106,6 +112,8 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         () => report.flatMap((e) => e.issues.map((i) => ({ ...i, ignored: !!data?.ignored.includes(i.id) }))),
         [report, data],
     );
+    const external = useMemo(() => reviewFindings(report, jobs.audits, gate, dirty ? "" : data?.base ?? ""),
+        [report, jobs.audits, gate, dirty, data?.base]);
     const ep = report.find((e) => e.no === no),
         card = cards.find((e) => e.no === no);
     const busy = doc.reloading || saving || loading || jobs.running;
@@ -187,8 +195,8 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const perEpisode = duration && (project.tier === "2min" ? 120 : 60) / duration;
     function leave(action: () => void) {
         if (dirty || busy) return;
-        if ((jobs.candidates.length || jobs.pending.length) &&
-            !window.confirm("离开后未采用的候选和未完成的改写队列将被清除，确认离开？")) return;
+        if ((jobs.candidates.length || jobs.pending.length || queue.length) &&
+            !window.confirm("离开后返修队列、未采用的候选和未完成的改写任务将被清除，确认离开？")) return;
         action();
     }
     const audit = jobs.audits[no];
@@ -207,14 +215,34 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         focus.current = { start, end };
         setRevision((x) => x + 1);
     }
-    function jump(i: Issue) {
+    function jump(i: Finding) {
         const body = report.find((e) => e.no === i.no)?.body.replace(/\r\n/g, "\n");
         if (!body || i.resolved) return;
+        if (wholeEpisode(i)) {
+            go(i.no);
+            return;
+        }
         const pos = body
             .split("\n")
             .slice(0, i.line - 1)
             .reduce((n, l) => n + l.length + 1, 0);
-        go(i.no, pos, pos + i.excerpt.length);
+        const start = pos + (i.column ?? 0);
+        go(i.no, start, start + i.excerpt.replace(/\r/g, "").length);
+    }
+    async function reviewGate() {
+        setLoading(true);
+        setCheckingGate(true);
+        setGate(undefined);
+        setGateError("");
+        try {
+            const result = await post<GateReview>(id, { action: "g4", base: info.base });
+            setGate(result);
+        } catch (e) {
+            setGateError(message(e));
+        } finally {
+            setCheckingGate(false);
+            setLoading(false);
+        }
     }
     async function mutate(payload: object) {
         setLoading(true);
@@ -244,14 +272,16 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
             }
         }
     }
-    function optimize(entries: Issue[]) {
+    function optimize(entries: Finding[]) {
         void run(
             [...new Set(entries.map((i) => i.no))].map((n) => ({
                 no: n,
                 instruction:
                     "按体检问题清单逐条彻底修复，保留主线剧情与核心伏笔。" +
-                    (instruction.trim() ? "补充要求：" + instruction.trim() : ""),
-                ids: entries.filter((i) => i.no === n).map((i) => i.id),
+                    (instruction.trim() ? "补充要求：" + instruction.trim() : "") +
+                    entries.filter(i => i.no === n && i.source)
+                        .map(i => "\n" + [i.source, scopeLabel(i), i.excerpt, i.reason, i.advice].join(" · ")).join(""),
+                ids: entries.filter((i) => i.no === n && !i.source).map((i) => i.id),
             })),
         );
     }
@@ -927,7 +957,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             {tab === "体检" && (
                                 <>
                                     <div className="flex items-center justify-between">
-                                        <strong>本地体检 · {pending.length} 项</strong>
+                                        <strong>本地体检 · {report.length ? pending.length + " 项待处理" : "未运行"}</strong>
                                         <button
                                             className={btn}
                                             disabled={blocked}
@@ -939,9 +969,27 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                             重新体检
                                         </button>
                                     </div>
+                                    <p className="text-muted-foreground">正文 {dirty ? "未保存" : info.base.slice(0, 10)} · 本地实时检查</p>
+                                    <button className={btn} onClick={() => setTab("审稿")}>
+                                        AI 语义审稿 · 第 {no} 集 · {current?.audit && current.no === no && jobs.running ? "运行中"
+                                            : !audit ? "未运行" : dirty || audit.base !== info.base ? "已过期"
+                                            : audit.error ? "失败" : audit.items.length + " 项"}
+                                    </button>
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                        <strong>G4 正式校验 · {checkingGate ? "运行中" : gateError ? "失败" : !gate ? "未运行"
+                                            : dirty || gate.base !== info.base ? "已过期" : gate.passed ? "通过" : "未通过"}</strong>
+                                        <button className={btn} disabled={blocked || !report.length} onClick={() => void reviewGate()}>
+                                            复检 G4
+                                        </button>
+                                    </div>
+                                    {gateError && <p className="text-destructive">{gateError}</p>}
+                                    <p className="text-muted-foreground">本页复检不放行。AI 与 G4 改稿后需分别重检。</p>
                                     <IssuePanel
                                         data={info}
-                                        issues={issues}
+                                        issues={[...issues, ...external].sort((a, b) => a.no - b.no)}
+                                        selected={queue}
+                                        setSelected={setQueue}
+                                        canRun={!!model}
                                         jump={jump}
                                         toggle={(i) => void mutate({ action: "ignore", issue: i.id })}
                                         run={optimize}
@@ -999,32 +1047,19 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                     >
                                         全剧逐集审稿 · {report.length} 次调用
                                     </button>
-                                    {audit &&
-                                        (audit.base !== info.base || dirty ? (
-                                            <p>正文发生变化，原审稿已过期</p>
-                                        ) : !audit.items.length ? (
-                                            <p>模型未提出问题</p>
-                                        ) : (
-                                            audit.items.map((i, index) => (
-                                                <button
-                                                    key={index}
-                                                    className="space-y-1 border-b py-2 text-left leading-5 hover:bg-accent"
-                                                    onClick={() => {
-                                                        const pos = ep!.body.indexOf(i.quote);
-                                                        go(
-                                                            no,
-                                                            ep!.body.slice(0, pos).replace(/\r/g, "").length,
-                                                            ep!.body.slice(0, pos + i.quote.length).replace(/\r/g, "")
-                                                                .length,
-                                                        );
-                                                    }}
-                                                >
-                                                    <p className="text-muted-foreground">{i.quote}</p>
-                                                    <p>{i.reason}</p>
-                                                    <p>{i.advice}</p>
-                                                </button>
-                                            ))
-                                        ))}
+                                    <p>{!audit ? (jobs.running && current?.audit ? "审稿中" : "本集尚未审稿")
+                                        : audit.base !== info.base || dirty ? "正文发生变化，原审稿已过期"
+                                        : audit.error ? "审稿失败 · " + audit.error
+                                        : audit.items.length ? "发现 " + audit.items.length + " 项" : "模型未提出问题"}</p>
+                                    <button className={btn} onClick={() => openIssues(no)}>查看本集问题与返修队列</button>
+                                    {external.filter(i => i.source === "AI" && i.no === no).map(i => (
+                                        <button key={i.id} className="block w-full border-b py-2 text-left [overflow-wrap:anywhere]"
+                                            onClick={() => jump(i)}>
+                                            <p className="text-muted-foreground">{scopeLabel(i)} · {i.excerpt}</p>
+                                            <p>{i.reason}</p>
+                                            <p>{i.advice}</p>
+                                        </button>
+                                    ))}
                                     {info.ledger.map((l, i) => (
                                         <p key={i} className="text-destructive">
                                             {l.target} · {l.detail}

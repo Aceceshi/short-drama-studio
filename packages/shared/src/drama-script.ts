@@ -134,6 +134,7 @@ export const fixes = {
     format: "按 V22 补齐场头、人物、△动作和台词",
 };
 export interface GateFinding {
+    batch?: [number, number];
     no: number;
     line: number;
     level: "BLOCK" | "WARNING";

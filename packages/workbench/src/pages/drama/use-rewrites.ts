@@ -19,10 +19,10 @@ export interface Candidate {
     note: string;
     base: string;
 }
-type Audit = { quote: string; reason: string; advice: string };
+export type Audit = { quote: string; reason: string; advice: string };
 export function useRewrites(data: Desk | undefined, model: AvailableTextModel | undefined, fail: (s: string) => void) {
     const [candidates, setCandidates] = useState<Candidate[]>([]);
-    const [audits, setAudits] = useState<Record<number, { items: Audit[]; base: string }>>({});
+    const [audits, setAudits] = useState<Record<number, { items: Audit[]; base: string; error?: string }>>({});
     const [pending, setPending] = useState<Work[]>([]),
         [failed, setFailed] = useState<Record<number, string>>({});
     const [running, setRunning] = useState(false),
@@ -82,13 +82,19 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
             while (work.length && !pause.current && !stop.current) {
                 const w = work[0];
                 try {
-                    const res = await post<{ body: string; audit: Audit[] }>(data.project.id, {
+                    if (w.audit) setAudits(old => {
+                        const next = { ...old };
+                        delete next[w.no];
+                        return next;
+                    });
+                    const res = await post<{ body: string; audit: Audit[]; base: string }>(data.project.id, {
                         ...w,
                         model: selection.current,
                         action: w.audit ? "audit" : "generate",
                         base: data.base,
                     });
                     if (stop.current) break;
+                    if (w.audit && res.base !== data.base) throw Error("正文已变化，请重新审稿");
                     if (w.audit) setAudits((old) => ({ ...old, [w.no]: { items: res.audit, base: data.base } }));
                     else {
                         const before = scriptIndex(data.text).find((e) => e.no === w.no)?.body ?? "";
@@ -115,6 +121,9 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                     });
                 } catch (e) {
                     failedCount++;
+                    if (w.audit && !stop.current) setAudits(old => ({
+                        ...old, [w.no]: { base: data.base, items: [], error: message(e) },
+                    }));
                     if (!stop.current) setFailed({ [w.no]: message(e) });
                     break;
                 }

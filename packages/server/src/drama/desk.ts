@@ -109,12 +109,19 @@ function gateFindings(text: string, report: unknown): GateFinding[] {
         "G4 未返回完整报告，请重新校验");
     const episodes = indexed(text);
     const offsets = new Map<number, number>();
+    const ranges = new Map<object, [number, number]>();
+    const batches = "batches" in report && Array.isArray(report.batches) ? report.batches : [];
     let offset = text.slice(0, episodes[0]?.start).split("\n").length - 1;
     let next = 0;
     episodes.forEach((ep, index) => {
         if (episodes.length > 5 && index === next) {
             offset = 0;
             next += writingBatchSize(episodes.length - index);
+            // Aggregated rows retain their identity from the original batch report.
+            const batch = batches.find(b => b.episodes?.[0]?.ep_num === ep.no);
+            if (batch) {
+                for (const row of [...batch.blocks, ...batch.warnings]) ranges.set(row, [ep.no, next]);
+            }
         }
         offsets.set(ep.no, offset);
         offset += ep.raw.split("\n").length - 1;
@@ -126,7 +133,9 @@ function gateFindings(text: string, report: unknown): GateFinding[] {
             requireValid(typeof row?.rule === "string" && typeof row.detail === "string", "G4 诊断内容无效");
             const no = offsets.has(row.ep) ? Number(row.ep) : 0;
             const line = no && Number.isInteger(row.line) ? row.line - (offsets.get(no) ?? 0) : 0;
-            findings.push({ no, line: line > 1 ? line : 0, level, rule: row.rule, detail: row.detail });
+            const detail = row.target ? row.target + " · " + row.detail : row.detail;
+            findings.push({ no, line: line > 1 ? line : 0, level, rule: row.rule, detail,
+                batch: no ? undefined : ranges.get(row) });
         }
     }
     append(report.blocks, "BLOCK");

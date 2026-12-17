@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { fixes, type Issue, inspectScript } from "@infinite-canvas/shared/drama-script";
+import { scopeLabel, wholeEpisode, type Finding } from "./review";
+import { fixes, inspectScript } from "@infinite-canvas/shared/drama-script";
 import type { Desk } from "./use-script";
 export type Report = ReturnType<typeof inspectScript>;
 export const btn =
@@ -17,46 +18,66 @@ export function IssuePanel({
     busy,
     running,
     runningText,
-    episodeFilter,
+    episodeFilter, selected, setSelected, canRun,
 }: {
     data: Desk;
-    issues: Issue[];
-    jump: (i: Issue) => void;
-    toggle: (i: Issue) => void;
-    run: (i: Issue[]) => void;
+    issues: Finding[];
+    jump: (i: Finding) => void;
+    toggle: (i: Finding) => void;
+    run: (i: Finding[]) => void;
     busy: boolean;
     running?: boolean;
     runningText?: string;
     episodeFilter?: number;
+    selected: string[];
+    setSelected: (ids: string[]) => void;
+    canRun: boolean;
 }) {
     const [code, setCode] = useState(""),
         [level, setLevel] = useState(""),
         [state, setState] = useState("待处理");
     const [from, setFrom] = useState(""),
         [to, setTo] = useState("");
-    const [selected, setSelected] = useState<string[]>([]);
+    const [source, setSource] = useState("");
     useEffect(() => {
         if (episodeFilter === undefined) return;
         const v = episodeFilter > 0 ? String(episodeFilter) : "";
         setFrom(v);
         setTo(v);
     }, [episodeFilter]);
-    const list = [...issues, ...data.resolved].filter(
+    const all: Finding[] = [...issues, ...data.resolved];
+    const actionable = (i: Finding) => !i.ignored && !i.resolved && i.automatic && !data.locked.includes(i.no);
+    const queued = new Set(selected);
+    const chosen = issues.filter(i => actionable(i) && queued.has(i.id));
+    const list = all.filter(
         (i) =>
+            (!source || (i.source ?? "本地") === source) &&
             (!code || i.code === code) &&
             (!level || i.level === level) &&
-            (!from || i.no >= +from) &&
-            (!to || i.no <= +to) &&
-            (state === "全部" || state === (i.resolved ? "已解决" : i.ignored ? "已忽略" : "待处理")),
+            (!from || (i.batch?.[1] ?? i.no) >= +from) &&
+            (!to || (i.batch?.[0] ?? i.no) <= +to) &&
+            (state === "全部" || (state === "返修队列" && actionable(i) && queued.has(i.id)) || state === (i.resolved ? "已解决" : i.ignored ? "已忽略" : "待处理")),
     );
-    const eligible = list.filter((i) => !i.ignored && !i.resolved && i.automatic && !data.locked.includes(i.no));
-    const chosen = eligible.filter((i) => selected.includes(i.id));
+    const eligible = list.filter(actionable);
     const count = new Set(chosen.map((i) => i.no)).size;
-    const choose = (entries: Issue[]) => setSelected(entries.map((i) => i.id));
+    function choose(entries: Finding[], remove = false) {
+        const ids = new Set(chosen.map(i => i.id));
+        for (const i of entries) {
+            if (remove) ids.delete(i.id);
+            else ids.add(i.id);
+        }
+        setSelected([...ids]);
+    }
     return (
         <div className="space-y-2">
+            <select aria-label="问题来源" className={field + " w-full"} value={source}
+                onChange={e => { setSource(e.target.value); setCode(""); }}>
+                <option value="">全部来源</option>
+                <option>本地</option><option>AI</option><option>G4</option>
+            </select>
             <div className="grid grid-cols-2 gap-1">
                 <select
+                    disabled={!!source && source !== "本地"}
                     aria-label="问题类型"
                     className={field + " col-span-2"}
                     value={code}
@@ -81,7 +102,7 @@ export function IssuePanel({
                     value={state}
                     onChange={(e) => setState(e.target.value)}
                 >
-                    {["待处理", "已解决", "已忽略", "全部"].map((k) => (
+                    {["待处理", "返修队列", "已解决", "已忽略", "全部"].map((k) => (
                         <option key={k}>{k}</option>
                     ))}
                 </select>
@@ -103,42 +124,45 @@ export function IssuePanel({
                 />
             </div>
             <div className="flex flex-wrap gap-1">
-                <button className={btn} onClick={() => choose(eligible)}>
+                <button className={btn} disabled={busy} onClick={() => choose(eligible)}>
                     全选筛选项
                 </button>
                 <button
                     className={btn}
+                    disabled={busy}
                     onClick={() => choose(eligible.filter((i) => ["BLOCK", "ERROR"].includes(i.level)))}
                 >
                     仅严重
                 </button>
-                <button className={btn} onClick={() => choose([])}>
-                    清空
+                <button className={btn} onClick={() => setSelected([])}>
+                    清空队列
                 </button>
             </div>
-            <button className={primary + " w-full"} disabled={!count || busy} onClick={() => run(chosen)}>
-                {running ? runningText || "优化中…" : `优化 ${chosen.length} 项 · ${count} 集 · 预计 ${count} 次调用`}
+            <button className="text-primary" onClick={() => {
+                setState("返修队列");
+                setSource(""); setCode(""); setFrom(""); setTo(""); setLevel("");
+            }}>返修队列 · {chosen.length} 项 / {count} 集</button>
+            <p className="text-muted-foreground">跨筛选保留，保存新版或离开后清空。入队不调用模型。</p>
+            <button className={primary + " w-full"} disabled={!count || busy || !canRun} onClick={() => run(chosen)}>
+                {running ? runningText || "优化中…" : `生成队列候选 ${chosen.length} 项 · ${count} 集 · 预计 ${count} 次调用`}
             </button>
             <div className="text-muted-foreground">共 {list.length} 项，跳过已锁定集。解决记录仅供对照。</div>
             {list.map((i, index) => (
-                <div key={i.id} className="space-y-1 border-t py-2 leading-5">
+                <div key={i.id} className="space-y-1 border-t py-2 leading-5 [overflow-wrap:anywhere]">
                     {list[index - 1]?.no !== i.no && (
                         <label className="flex items-center gap-1 font-semibold">
                             <input
                                 type="checkbox"
-                                disabled={!eligible.some((j) => j.no === i.no)}
+                                disabled={busy || !eligible.some((j) => j.no === i.no)}
                                 checked={
                                     chosen.some((j) => j.no === i.no) &&
                                     eligible.filter((j) => j.no === i.no).every((j) => selected.includes(j.id))
                                 }
                                 onChange={(e) =>
-                                    choose([
-                                        ...chosen.filter((j) => j.no !== i.no),
-                                        ...eligible.filter((j) => e.target.checked && j.no === i.no),
-                                    ])
+                                    choose(eligible.filter(j => j.no === i.no), !e.target.checked)
                                 }
                             />
-                            第 {i.no} 集
+                            {i.no ? "第 " + i.no + " 集" : "全剧 / 批次"}
                         </label>
                     )}
                     <div className="flex items-start gap-1">
@@ -146,31 +170,34 @@ export function IssuePanel({
                             aria-label="选择问题"
                             type="checkbox"
                             className="mt-1"
-                            disabled={!eligible.includes(i)}
-                            checked={chosen.includes(i)}
-                            onChange={(e) => choose(e.target.checked ? [...chosen, i] : chosen.filter((j) => j !== i))}
+                            disabled={busy || !actionable(i)}
+                            checked={actionable(i) && queued.has(i.id)}
+                            onChange={(e) => choose([i], !e.target.checked)}
                         />
-                        <button className="text-left hover:underline" disabled={i.resolved} onClick={() => jump(i)}>
+                        <button className="text-left hover:underline" disabled={i.resolved || !i.no} onClick={() => jump(i)}>
                             <span
                                 className={
                                     ["BLOCK", "ERROR"].includes(i.level) ? "text-destructive" : "text-muted-foreground"
                                 }
                             >
-                                {i.level} · {i.scene ? i.scene + "场 " : ""}L{i.line}{" "}
+                                {i.source ?? "本地"} · {i.level} · {scopeLabel(i)}{" "}
                             </span>
                             {i.reason}
                         </button>
                     </div>
                     <p className="line-clamp-2 text-muted-foreground">{i.excerpt}</p>
                     <p>{i.advice}</p>
-                    {!i.resolved && (
-                        <div className="flex gap-2 text-primary">
-                            <button onClick={() => jump(i)}>定位修改</button>
-                            <button disabled={busy} onClick={() => toggle(i)}>
+                    {!i.resolved && !!i.no && (
+                        <div className="flex flex-wrap gap-2 text-primary">
+                            <button onClick={() => jump(i)}>{wholeEpisode(i) ? "查看整集" : "定位修改"}</button>
+                            {!i.source && <button disabled={busy} onClick={() => toggle(i)}>
                                 {i.ignored ? "取消忽略" : "忽略"}
-                            </button>
-                            {eligible.includes(i) && (
-                                <button disabled={busy} onClick={() => run([i])}>
+                            </button>}
+                            {actionable(i) && <button disabled={busy} onClick={() => choose([i], queued.has(i.id))}>
+                                {queued.has(i.id) ? "移出队列" : "加入返修"}
+                            </button>}
+                            {actionable(i) && (
+                                <button disabled={busy || !canRun} onClick={() => run([i])}>
                                     定向优化
                                 </button>
                             )}
@@ -268,8 +295,8 @@ export function Statistics({ report, no, go }: { report: Report; no: number; go:
                 <summary>问题分布 · 次数 / 单项均分</summary>
                 {Object.keys(fixes).map((k) => (
                     <div key={k} className="flex items-center justify-between gap-1">
-                        <span title={fixes[k as Issue["code"]]} className="truncate">
-                            {fixes[k as Issue["code"]]}
+                        <span title={fixes[k as keyof typeof fixes]} className="truncate">
+                            {fixes[k as keyof typeof fixes]}
                         </span>
                         <span className="shrink-0">
                             {report.flatMap((e) => e.issues).filter((i) => i.code === k).length} /{" "}
