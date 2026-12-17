@@ -56,7 +56,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const [logOpen, setLogOpen] = useState(false);
     const doc = useScript(id),
         { data, text, dirty, saving, setError } = doc;
-    const jobs = useRewrites(data, model, setError);
+    const jobs = useRewrites(data, model, setError, doc.update);
     const [no, setNo] = useState(() => {
         if (initialEpisode) return initialEpisode;
         try { return Number(localStorage.getItem("drama:episode:" + id)) || 1; } catch { return 1; }
@@ -120,6 +120,8 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const blocked = dirty || busy || !!problem;
     const locked = !!data?.locked.includes(no);
     const candidate = jobs.candidates.find((c) => c.no === no);
+    const stale = candidate && candidate.base !== data?.base;
+    const canAcceptAll = !blocked && !jobs.candidates.some(c => c.base !== data?.base || data?.locked.includes(c.no));
     const focus = useRef<{ start: number; end: number } | undefined>(undefined);
     useEffect(() => {
         const area = editor.current,
@@ -195,8 +197,8 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
     const perEpisode = duration && (project.tier === "2min" ? 120 : 60) / duration;
     function leave(action: () => void) {
         if (dirty || busy) return;
-        if ((jobs.candidates.length || jobs.pending.length || queue.length) &&
-            !window.confirm("离开后返修队列、未采用的候选和未完成的改写任务将被清除，确认离开？")) return;
+        if ((jobs.pending.length || queue.length) &&
+            !window.confirm("离开后返修队列和未完成的任务将被清除，已保存的候选会保留，确认离开？")) return;
         action();
     }
     const audit = jobs.audits[no];
@@ -244,11 +246,12 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
             setLoading(false);
         }
     }
-    async function mutate(payload: object) {
+    async function mutate(payload: object, nextView?: "候选" | "编辑") {
         setLoading(true);
         setError("");
         try {
             doc.update({ ...info, ...(await post<Partial<Desk>>(id, { base: info.base, ...payload })) });
+            if (nextView) setView(nextView);
         } catch (e) {
             setError(message(e));
         } finally {
@@ -285,16 +288,21 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
             })),
         );
     }
-    function put(c: Candidate) {
-        jobs.setCandidates((old) => [...old.filter((item) => item.no !== c.no), c]);
-        setView("候选");
+    function put(body: string) {
+        void mutate({
+            action: "candidate", projectId: id, no, body, note: "历史版本 " + history?.version.at,
+            previous: candidate?.id ?? null,
+        }, "候选");
+    }
+    function discard(entries: Candidate[]) {
+        void mutate({ action: "discard", candidateIds: entries.map(c => c.id) }, "编辑");
     }
     async function accept(entries: Candidate[], source = "采用候选") {
         try {
             let updated = info.text;
             for (const c of entries) {
                 if (
-                    c.base !== info.base ||
+                    c.projectId !== id || c.base !== info.base ||
                     info.locked.includes(c.no) ||
                     c.before !== (report.find((e) => e.no === c.no)?.body ?? "")
                 )
@@ -304,12 +312,10 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
             const base = await doc.save(updated, {
                 source,
                 model: entries[0].model,
+                candidateIds: source === "采用候选" ? entries.map(c => c.id) : undefined,
                 note: entries.map((e) => "第" + e.no + "集 " + e.note).join("；"),
             });
             if (base) {
-                jobs.setCandidates((old) =>
-                    old.filter((c) => !entries.includes(c)).map((c) => (c.base === info.base ? { ...c, base } : c)),
-                );
                 setView("编辑");
                 setFull(false);
                 setNotice("已备份原稿并保存，请复核上下集衔接");
@@ -332,7 +338,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
         }
     }
     function historical(body: string): Candidate {
-        return { no, body, before: ep?.body ?? "", base: info.base, note: "历史版本 " + history?.version.at };
+        return { id: history!.version.id, projectId: id, no, body, before: ep?.body ?? "", base: info.base, note: "历史版本 " + history?.version.at };
     }
     function selectText(area: HTMLTextAreaElement) {
         const { selectionStart: a, selectionEnd: b } = area;
@@ -671,7 +677,10 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                         <button
                             className={jobs.candidates.length && view === "编辑" ? primary : btn}
                             disabled={!jobs.candidates.length && view === "编辑"}
-                            onClick={() => setView(view === "编辑" ? "候选" : "编辑")}
+                            onClick={() => {
+                                if (view === "编辑" && !candidate && jobs.candidates.length) setNo(jobs.candidates[0].no);
+                                setView(view === "编辑" ? "候选" : "编辑");
+                            }}
                         >
                             {view === "编辑" ? "候选 " + jobs.candidates.length : "回正文"}
                         </button>
@@ -708,7 +717,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                     {!jobs.running && view !== "候选" && jobs.candidates.length > 0 && (
                         <div className="flex flex-wrap items-center gap-2 border-b bg-primary/10 px-4 py-2 text-foreground">
                             <span>
-                                已有 {jobs.candidates.length} 集优化候选稿待审核（采用前原稿保留）
+                                已有 {jobs.candidates.length} 集候选已保存，重开可继续对比
                             </span>
                             <button
                                 className={primary + " ml-auto"}
@@ -722,7 +731,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             </button>
                             <button
                                 className={btn}
-                                disabled={blocked || readOnly}
+                                disabled={!canAcceptAll || readOnly}
                                 onClick={() => void accept(jobs.candidates)}
                             >
                                 全部采用
@@ -814,25 +823,27 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                             </div>
                             {candidate ? (
                                 <>
-                                    <p>{candidate.note} · 红删 / 绿增 / 双色为修改</p>
-                                    <div className="flex flex-wrap gap-1">
+                                    <p className="line-clamp-2 shrink-0 [overflow-wrap:anywhere]" title={candidate.note}>
+                                        {stale ? "候选已过期，仅可对比或拒绝" : "已保存 · " + candidate.base.slice(0, 10)} · {candidate.note}
+                                    </p>
+                                    <div className="flex shrink-0 flex-wrap gap-1">
                                         <button
                                             className={primary}
-                                            disabled={blocked || locked || readOnly}
+                                            disabled={blocked || locked || readOnly || stale}
                                             onClick={() => void accept([candidate])}
                                         >
                                             采用本集
                                         </button>
                                         <button
                                             className={btn}
-                                            disabled={blocked || readOnly}
+                                            disabled={!canAcceptAll || readOnly}
                                             onClick={() => void accept(jobs.candidates)}
                                         >
                                             全部采用
                                         </button>
                                         <button
                                             className={btn}
-                                            disabled={!canGenerate || !candidate.work}
+                                            disabled={!canGenerate || !candidate.work || stale}
                                             onClick={() => void run([candidate.work!])}
                                         >
                                             重新生成
@@ -840,20 +851,14 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                         <button
                                             className={btn}
                                             disabled={busy}
-                                            onClick={() => {
-                                                jobs.setCandidates((cs) => cs.filter((c) => c !== candidate));
-                                                setView("编辑");
-                                            }}
+                                            onClick={() => discard([candidate])}
                                         >
                                             拒绝本集
                                         </button>
                                         <button
                                             className={btn}
                                             disabled={busy}
-                                            onClick={() => {
-                                                jobs.setCandidates([]);
-                                                setView("编辑");
-                                            }}
+                                            onClick={() => discard(jobs.candidates)}
                                         >
                                             全部拒绝
                                         </button>
@@ -886,7 +891,7 @@ export function ScriptDesk({ id, close, models, model, select, visit, initialEpi
                                                     <button
                                                         className={btn}
                                                         disabled={blocked}
-                                                        onClick={() => put(historical(v))}
+                                                        onClick={() => put(v)}
                                                     >
                                                         转候选
                                                     </button>

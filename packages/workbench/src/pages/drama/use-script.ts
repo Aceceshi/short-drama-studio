@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
-import { scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
-import { requestJson, type DramaProjectState, type AvailableTextModel } from "./api";
+import { scriptIndex, type Issue, type ScriptCandidate } from "@infinite-canvas/shared/drama-script";
+import { requestJson, type DramaProjectState } from "./api";
 
 export interface Version {
     id: string;
@@ -13,6 +13,7 @@ export interface Version {
 }
 export interface Desk {
     project: DramaProjectState;
+    candidates: ScriptCandidate[];
     text: string;
     base: string;
     cards: string;
@@ -25,7 +26,7 @@ export interface Desk {
     resolved: Issue[];
     history: Version[];
 }
-export type Edit = { source: string; note?: string; model?: AvailableTextModel };
+export type Edit = { source: string; note?: string; model?: string; candidateIds?: string[] };
 export function post<T>(id: string, data: unknown, path = "desk") {
     return requestJson<T>("/api/drama/projects/" + encodeURIComponent(id) + "/" + path, {
         method: "POST",

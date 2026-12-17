@@ -1,27 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { post, message, type Desk } from "./use-script";
-import { scriptIndex } from "@infinite-canvas/shared/drama-script";
+import type { RewriteWork as Work, ScriptCandidate as Candidate } from "@infinite-canvas/shared/drama-script";
 import type { AvailableTextModel } from "./api";
 
-export interface Work {
-    no: number;
-    ids?: string[];
-    range?: [number, number];
-    instruction: string;
-    audit?: boolean;
-}
-export interface Candidate {
-    no: number;
-    before: string;
-    body: string;
-    work?: Work;
-    model?: AvailableTextModel;
-    note: string;
-    base: string;
-}
+export type { Work, Candidate };
 export type Audit = { quote: string; reason: string; advice: string };
-export function useRewrites(data: Desk | undefined, model: AvailableTextModel | undefined, fail: (s: string) => void) {
-    const [candidates, setCandidates] = useState<Candidate[]>([]);
+export function useRewrites(data: Desk | undefined, model: AvailableTextModel | undefined, fail: (s: string) => void, update: (info: Desk) => void) {
+    const candidates = data?.candidates ?? [];
     const [audits, setAudits] = useState<Record<number, { items: Audit[]; base: string; error?: string }>>({});
     const [pending, setPending] = useState<Work[]>([]),
         [failed, setFailed] = useState<Record<number, string>>({});
@@ -97,19 +82,12 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
                     if (w.audit && res.base !== data.base) throw Error("正文已变化，请重新审稿");
                     if (w.audit) setAudits((old) => ({ ...old, [w.no]: { items: res.audit, base: data.base } }));
                     else {
-                        const before = scriptIndex(data.text).find((e) => e.no === w.no)?.body ?? "";
-                        setCandidates((old) => [
-                            ...old.filter((c) => c.no !== w.no),
-                            {
-                                no: w.no,
-                                work: w,
-                                before,
-                                body: res.body,
-                                note: w.instruction,
-                                model: selection.current,
-                                base: data.base,
-                            },
-                        ]);
+                        const result = await post<Pick<Desk, "candidates">>(data.project.id, {
+                            action: "candidate", projectId: data.project.id, base: data.base, no: w.no,
+                            previous: candidates.find(c => c.no === w.no)?.id ?? null,
+                            body: res.body, work: w, note: w.instruction, model: selection.current,
+                        });
+                        update({ ...data, ...result });
                     }
                     done++;
                     work.shift();
@@ -134,5 +112,5 @@ export function useRewrites(data: Desk | undefined, model: AvailableTextModel | 
         }
         return { ok: done > 0, done, failed: failedCount };
     }
-    return { run, control, running, paused, pending, total, failed, candidates, setCandidates, audits };
+    return { run, control, running, paused, pending, total, failed, candidates, audits };
 }

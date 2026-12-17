@@ -1,7 +1,7 @@
 import path from "node:path";
 import { readFile, mkdir, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { inspectScript, scriptIndex, type Issue } from "@infinite-canvas/shared/drama-script";
+import { inspectScript, scriptIndex, replaceEpisode, type Issue, type ScriptCandidate } from "@infinite-canvas/shared/drama-script";
 import { digest, saveText, scriptFile } from "./writing.js";
 import type { DramaProjectState } from "./types.js";
 import { DramaGateError, resetForRevalidation } from "./gates.js";
@@ -13,6 +13,7 @@ export interface Change {
     note?: string;
     model?: string;
     base?: string;
+    candidateIds?: string[];
 }
 interface History extends Change {
     id: string;
@@ -20,6 +21,7 @@ interface History extends Change {
     numbers: number[];
 }
 interface Meta {
+    candidates: ScriptCandidate[];
     locked: number[];
     ignored: string[];
     resolved: Issue[];
@@ -27,12 +29,36 @@ interface Meta {
 }
 export async function metadata(dir: string): Promise<Meta> {
     try {
-        return JSON.parse(await readFile(path.join(dir, ".desk.json"), "utf8"));
+        return { candidates: [], ...JSON.parse(await readFile(path.join(dir, ".desk.json"), "utf8")) };
     } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-        return { locked: [], ignored: [], resolved: [], history: [] };
+        return { candidates: [], locked: [], ignored: [], resolved: [], history: [] };
     }
 }
+const writes = new Map<string, Promise<void>>();
+
+/** Serialize the read/check/write cycle, never the model call. A failed write must not stall later edits. */
+export async function scriptWrite<T>(dir: string, action: () => Promise<T>) {
+    const key = process.platform === "win32" ? dir.toLowerCase() : dir;
+    const result = (writes.get(key) ?? Promise.resolve()).then(action);
+    const tail = result.then(() => {}, () => {});
+    writes.set(key, tail);
+    try {
+        return await result;
+    } finally {
+        if (writes.get(key) === tail) writes.delete(key);
+    }
+}
+
+export function selectedCandidates(meta: Meta, projectId: string, ids?: string[]) {
+    if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === "string"))
+        throw new DramaGateError("CANDIDATE", "请选择候选稿", 400);
+    const entries = meta.candidates.filter(c => c.projectId === projectId && ids.includes(c.id));
+    if (entries.length !== ids.length)
+        throw new DramaGateError("CANDIDATE", "候选已更新或不属于当前项目，请重新载入", 409);
+    return entries;
+}
+
 export function persist(dir: string, value: Meta) {
     return saveText(path.join(dir, ".desk.json"), JSON.stringify(value));
 }
@@ -76,7 +102,7 @@ export async function writeScript(dir: string, project: DramaProjectState, text:
     const file = await scriptPath(dir);
     const before = await readFile(file, "utf8");
     if (change.base !== undefined) checkBase(before, change.base);
-    if (before === text) return;
+    if (before === text && change.source !== "采用候选") return;
     if (project.upstreamReadOnly || Object.values(project.gates).some((g) => g.status === "ESCALATED"))
         throw new DramaGateError("FROZEN", "当前项目只读，请先返工或解冻", 409);
     const meta = await metadata(dir);
@@ -86,6 +112,23 @@ export async function writeScript(dir: string, project: DramaProjectState, text:
         (n) => old.find((e) => e.no === n)?.body !== next.find((e) => e.no === n)?.body,
     );
     if (numbers.some((n) => meta.locked.includes(n))) throw new DramaGateError("LOCKED", "请先解锁涉及的集数", 409);
+    if (change.source === "采用候选") {
+        const selected = selectedCandidates(meta, project.id, change.candidateIds);
+        let expected = before;
+        for (const candidate of selected) {
+            const original = old.find(e => e.no === candidate.no)?.body ?? "";
+            if (project.reconcileScript || candidate.base !== change.base || candidate.before !== original ||
+                meta.locked.includes(candidate.no)) {
+                throw new DramaGateError("STALE", "候选已过期或剧集已锁定，请重新核对", 409);
+            }
+            expected = replaceEpisode(expected, candidate.no, candidate.body);
+        }
+        if (text !== expected) throw new DramaGateError("CANDIDATE", "正文与候选不匹配，请重新载入", 409);
+        const base = digest(text);
+        meta.candidates = meta.candidates.filter(c => !selected.includes(c)).map(c =>
+            c.projectId === project.id && c.base === change.base &&
+            c.before === (next.find(ep => ep.no === c.no)?.body ?? "") ? { ...c, base } : c);
+    }
     const at = new Date().toISOString(),
         id = randomUUID();
     const record = { ...change, id, at, numbers };

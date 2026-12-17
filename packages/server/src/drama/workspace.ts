@@ -1,5 +1,5 @@
 import { d3TrackSubDir } from "@infinite-canvas/shared/drama";
-import { isScript, writeScript, type Change } from "./revisions.js";
+import { isScript, scriptWrite, writeScript, type Change } from "./revisions.js";
 import { saveText } from "./writing.js";
 import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -296,6 +296,13 @@ export class DramaWorkspaceStore {
     }
 
     async writeProjectFile(projectId: string, relativePath: string, content: string, source: "editor" | "G1A" = "editor", change: Change = { source: "文件编辑" }): Promise<{ path: string; savedAt: string }> {
+        const dir = this.getProjectDir(projectId);
+        const rel = path.relative(dir, resolveSafeProjectPath(dir, relativePath)).split(path.sep).join("/");
+        const write = () => this.writeFileContent(projectId, relativePath, content, source, change);
+        return isScript(rel) ? scriptWrite(dir, write) : write();
+    }
+
+    private async writeFileContent(projectId: string, relativePath: string, content: string, source: "editor" | "G1A", change: Change) {
         const project = await this.getProject(projectId);
         if (project.upstreamReadOnly && isUpstreamReadOnlyPath(relativePath)) {
             throw new DramaGateError(

@@ -1,17 +1,24 @@
 import { runDramaValidation, writingBatchSize } from "./validator.js";
 import type { GateFinding, GateReview } from "@infinite-canvas/shared/drama-script";
+import { randomUUID } from "node:crypto";
+import type { RewriteWork } from "@infinite-canvas/shared/drama-script";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { episodeNumber, inspectScript, replaceEpisode, tokenize } from "@infinite-canvas/shared/drama-script";
 import { CANON_FILE, checkCanonContinuity } from "./canon.js";
 import { DramaGateError } from "./gates.js";
 import { digest, scriptFile } from "./writing.js";
-import { checkBase, indexed, metadata, persist, revision, scriptPath } from "./revisions.js";
+import { checkBase, indexed, metadata, persist, revision, scriptPath, scriptWrite, selectedCandidates } from "./revisions.js";
 import type { DramaWorkspaceStore } from "./workspace.js";
 import type { ModelSelection } from "./runner.js";
 import type { ValidationRunSummary } from "./types.js";
 
 interface Input {
+    candidateIds?: string[];
+    projectId: string;
+    previous: string | null;
+    body: string;
+    work?: RewriteWork;
     action: string;
     base: string;
     text: string;
@@ -149,6 +156,12 @@ export async function desk(
     input: Input,
     model: (prompt: string) => Promise<string>,
 ) {
+    const execute = () => handleDesk(store, id, input, model);
+    return ["load", "lock", "ignore", "candidate", "discard"].includes(input.action)
+        ? scriptWrite(store.getProjectDir(id), execute) : execute();
+}
+
+async function handleDesk(store: DramaWorkspaceStore, id: string, input: Input, model: (prompt: string) => Promise<string>) {
     const project = await store.getProject(id),
         dir = store.getProjectDir(id);
     const { action, no } = input;
@@ -174,12 +187,13 @@ export async function desk(
         requireValid(typeof input.text === "string", "正文无效");
         const source = ["采用候选", "历史恢复", "自动保存", "手动保存"].includes(input.source) ? input.source : "编辑";
         const canon = await read(CANON_FILE);
-        if (text !== input.text)
+        if (text !== input.text || source === "采用候选")
             await store.writeProjectFile(id, scriptFile, input.text, "editor", {
                 base: input.base,
                 source,
                 note: input.note,
-                model: input.model?.model,
+                model: typeof input.model === "string" ? input.model : input.model?.model,
+                candidateIds: source === "采用候选" ? input.candidateIds : undefined,
             });
         return {
             base: digest(input.text),
@@ -191,6 +205,46 @@ export async function desk(
     }
     const episodes = indexed(text),
         ep = episodes.find((e) => e.no === no);
+    if (action === "discard") {
+        const entries = selectedCandidates(meta, id, input.candidateIds);
+        meta.candidates = meta.candidates.filter(c => !entries.includes(c));
+        await persist(dir, meta);
+        return { candidates: meta.candidates };
+    }
+    if (action === "candidate") {
+        requireValid(input.projectId === id && Number.isSafeInteger(no) && no > 0, "项目或集号不匹配");
+        requireValid(!meta.locked.includes(no) && !project.upstreamReadOnly && !project.reconcileScript &&
+            !Object.values(project.gates).some(g => g.status === "ESCALATED"), "当前项目或剧集不可修改");
+        const previous = meta.candidates.find(c => c.no === no);
+        if ((previous?.id ?? null) !== input.previous)
+            throw new DramaGateError("CANDIDATE", "候选已更新，请重新载入", 409);
+        const { body, note, work } = input;
+        requireValid(typeof body === "string" && typeof note === "string", "候选内容无效");
+        const parts = indexed(body);
+        requireValid(parts.length === 1 && parts[0].no === no && parts[0].body === body, "候选集号或边界错误");
+        const before = ep?.body ?? "";
+        requireValid(before !== body, "候选与原稿相同，无需保存");
+        if (work) {
+            requireValid(work.no === no && typeof work.instruction === "string" &&
+                (work.ids === undefined || (Array.isArray(work.ids) && work.ids.every(v => typeof v === "string"))),
+                "改写任务无效");
+            if (work.range !== undefined) {
+                requireValid(Array.isArray(work.range) && work.range.length === 2, "选区无效");
+                const [start, end] = work.range;
+                requireValid(Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end &&
+                    end <= before.length && body.length > start + before.length - end &&
+                    body.startsWith(before.slice(0, start)) && body.endsWith(before.slice(end)), "选区外正文已变化");
+            }
+        }
+        meta.candidates = meta.candidates.filter(c => c.no !== no);
+        meta.candidates.push({
+            id: randomUUID(), projectId: id, no, base: input.base, before, body, note,
+            model: typeof input.model?.model === "string" ? input.model.model : undefined,
+            work: work ? { no, instruction: work.instruction, ids: work.ids, range: work.range } : undefined,
+        });
+        await persist(dir, meta);
+        return { candidates: meta.candidates };
+    }
     if (action === "lock" || action === "ignore") {
         if (action === "lock") {
             requireValid(ep && typeof input.locked === "boolean", "只能锁定已有集");
@@ -350,7 +404,8 @@ export async function desk(
             : "仅输出目标集完整正文。",
     ].join("\n");
     const cleaned = (await model(prompt)).trim().replace(/^\x60{3}(?:markdown|md)?\s*|\s*\x60{3}$/gi, "");
-    const raw = input.range ? cleaned : normalizeCandidate(cleaned, no);
+    const newline = (original || text).includes("\r\n") ? "\r\n" : "\n";
+    const raw = (input.range ? cleaned : normalizeCandidate(cleaned, no)).replace(/\r?\n/g, newline);
     requireValid(raw.trim(), "模型返回为空，原文已保留");
     const body = original.slice(0, start) + raw + original.slice(end);
     let parts;

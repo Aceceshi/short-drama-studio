@@ -62,8 +62,9 @@ export function replaceEpisode(text: string, no: number, body: string) {
         throw Error("请保留且仅保留第 " + no + " 集标题");
     if (entry) return text.slice(0, entry.start) + body + text.slice(entry.end);
     const at = indexes.find((e) => e.no > no)?.start ?? text.length;
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
     const prefix = text.slice(0, at);
-    return prefix + (prefix && !prefix.endsWith("\n") ? "\n" : "") + body + "\n" + text.slice(at);
+    return prefix + (prefix && !prefix.endsWith("\n") ? newline : "") + body + newline + text.slice(at);
 }
 
 export function tokenize(body: string) {
@@ -330,4 +331,24 @@ export function inspectScript(script: string, tier: string, genre: string) {
             cast: [...cast],
         };
     });
+}
+
+export interface RewriteWork {
+    no: number;
+    ids?: string[];
+    range?: [number, number];
+    instruction: string;
+    audit?: boolean;
+}
+
+export interface ScriptCandidate {
+    id: string;
+    projectId: string;
+    no: number;
+    base: string;
+    before: string;
+    body: string;
+    note: string;
+    model?: string;
+    work?: RewriteWork;
 }
