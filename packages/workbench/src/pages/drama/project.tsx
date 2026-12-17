@@ -1131,7 +1131,7 @@ export default function DramaProjectPage() {
             </div>
 
             {/* 三栏工作区：左目录树 / 中 Markdown 单正本 / 右当前步骤专属操作 */}
-            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-auto max-lg:auto-rows-[minmax(16rem,60vh)] lg:grid-cols-[208px_minmax(0,1fr)_336px]">
+            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-auto max-lg:grid-rows-[16rem_repeat(2,max(16rem,100%))] lg:grid-cols-[208px_minmax(0,1fr)_336px]">
                 <aside className="flex min-h-0 flex-col border-r border-border bg-card/30">
                     <div className="border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground">
                         {advanced ? "项目单正本" : "项目资料与交付文件"} ({files.length})
